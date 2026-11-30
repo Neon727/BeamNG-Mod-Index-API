@@ -33,12 +33,14 @@ def get_db():
             else:
                 conn = sqlite3.connect(TMP_DB_PATH)
                 cursor = conn.cursor()
+                # Updated fallback table creation
                 cursor.execute("""
                     CREATE TABLE IF NOT EXISTS mods (
                         id INTEGER PRIMARY KEY AUTOINCREMENT,
                         title TEXT NOT NULL,
                         author TEXT NOT NULL,
                         category TEXT NOT NULL,
+                        mod_url TEXT,
                         image_url TEXT,
                         downloads INTEGER DEFAULT 0,
                         created_at TEXT NOT NULL
@@ -57,7 +59,6 @@ def startup_db():
     conn.close()
 
 
-# --- NEW ROUTE: Root / Health Check ---
 @app.get("/", summary="API Root & Health Check")
 def read_root():
     return {
@@ -72,7 +73,6 @@ def read_root():
             "get_stats": "/stats"
         }
     }
-# ---------------------------------------
 
 
 async def commit_file_to_github(repo_path: str, file_bytes: bytes, commit_msg: str):
@@ -150,6 +150,7 @@ async def create_mod(
     title: str = Form(...),
     author: str = Form(...),
     category: str = Form(...),
+    mod_url: Optional[str] = Form(None), # Added mod_url as an optional form field
     image: UploadFile = File(...),
 ):
     image_bytes = await image.read()
@@ -166,8 +167,8 @@ async def create_mod(
     cursor = conn.cursor()
     created_at = str(date.today())
     cursor.execute(
-        "INSERT INTO mods (title, author, category, image_url, created_at) VALUES (?, ?, ?, ?, ?)",
-        (title, author, category, raw_image_url, created_at),
+        "INSERT INTO mods (title, author, category, mod_url, image_url, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+        (title, author, category, mod_url, raw_image_url, created_at),
     )
     new_id = cursor.lastrowid
     conn.commit()
@@ -187,8 +188,9 @@ async def create_mod(
         "title": title,
         "author": author,
         "category": category,
+        "mod_url": mod_url,
         "image_url": raw_image_url,
-        "indexed_at": created_at,
+        "created_at": created_at,
     }
 
 
