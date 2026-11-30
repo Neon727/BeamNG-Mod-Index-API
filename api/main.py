@@ -6,7 +6,9 @@ from datetime import date
 from typing import Optional
 import httpx
 from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile
+from dotenv import load_dotenv
 
+load_dotenv()
 app = FastAPI(title="BeamNG Mod API")
 
 # Paths relative to the root directory / api/ folder setup
