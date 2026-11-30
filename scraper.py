@@ -52,17 +52,19 @@ def run_scraper():
     conn.commit()
 
     total_added = 0
+    total_updated = 0
     
     for category_name, base_url in CATEGORIES.items():
         category_added = 0
+        category_updated = 0
         
         # Get the last page we scraped for this category
         cursor.execute("SELECT last_page FROM scraper_state WHERE category = ?", (category_name,))
         row = cursor.fetchone()
         start_page = row[0] if row else 1
         
-        # Scrape 3 pages per category per run (can change this)
-        pages_to_scrape = 10
+        # Scrape 3 pages per category per run
+        pages_to_scrape = 3
         pages_scraped = 0
         current_page = start_page
         
@@ -71,9 +73,8 @@ def run_scraper():
             
             response = httpx.get(target_url, headers=headers, follow_redirects=True)
             
-            # If we hit a 404, we've reached the end of the category. Reset to page 1.
             if response.status_code == 404:
-                print(f"[{category_name}] Reached end of category at page {current_page}. Resetting to page 1.")
+                print(f"[{category_name}] Reached end at page {current_page}. Resetting to page 1.")
                 cursor.execute("UPDATE scraper_state SET last_page = 1 WHERE category = ?", (category_name,))
                 conn.commit()
                 break
@@ -82,14 +83,15 @@ def run_scraper():
             items = soup.select(".resourceListItem")
             print(f"[{category_name}] Page {current_page}: Found {len(items)} items.")
             
-            # If page is empty, reset to 1
             if not items:
-                print(f"[{category_name}] No items found on page {current_page}. Resetting to page 1.")
+                print(f"[{category_name}] No items found. Resetting to page 1.")
                 cursor.execute("UPDATE scraper_state SET last_page = 1 WHERE category = ?", (category_name,))
                 conn.commit()
                 break
                 
             page_new = 0
+            page_updated = 0
+            
             for item in items:
                 title_links = item.select("h3.title a")
                 if not title_links:
@@ -100,6 +102,7 @@ def run_scraper():
                 author_tag = item.select_one(".resourceDetails .username") or item.select_one(".resourceDetails a")
                 author = author_tag.text.strip() if author_tag else "Unknown"
 
+                # --- Downloads ---
                 downloads = 0
                 stats_block = item.select_one(".resourceStats")
                 if stats_block:
@@ -112,6 +115,7 @@ def run_scraper():
                                     downloads = int(digits)
                             break
 
+                # --- Image ---
                 image_url = ""
                 img_tag = item.select_one(".resourceIcon img")
                 if img_tag:
@@ -126,8 +130,12 @@ def run_scraper():
                         folder = str(int(resource_id) // 1000)
                         image_url = f"https://www.beamng.com/data/resource_icons/{folder}/{resource_id}.jpg"
 
-                cursor.execute("SELECT id FROM mods WHERE title = ?", (title,))
-                if cursor.fetchone() is None:
+                # --- Database Logic: Insert or Update ---
+                cursor.execute("SELECT id, downloads, image_url FROM mods WHERE title = ?", (title,))
+                existing = cursor.fetchone()
+
+                if existing is None:
+                    # Mod doesn't exist, insert it
                     created_at = str(date.today())
                     cursor.execute(
                         "INSERT INTO mods (title, author, category, image_url, downloads, created_at) VALUES (?, ?, ?, ?, ?, ?)",
@@ -135,9 +143,20 @@ def run_scraper():
                     )
                     page_new += 1
                     category_added += 1
+                else:
+                    # Mod exists, check if stats have changed
+                    existing_id, existing_downloads, existing_image = existing
+                    
+                    if downloads != existing_downloads or image_url != existing_image:
+                        cursor.execute(
+                            "UPDATE mods SET downloads = ?, image_url = ? WHERE id = ?",
+                            (downloads, image_url, existing_id)
+                        )
+                        page_updated += 1
+                        category_updated += 1
                     
             conn.commit()
-            print(f"  -> Added {page_new} new mods.")
+            print(f"  -> Added {page_new} new | Updated {page_updated} stats.")
             
             current_page += 1
             pages_scraped += 1
@@ -149,10 +168,11 @@ def run_scraper():
             time.sleep(1)
             
         total_added += category_added
-        print(f"Finished '{category_name}': {category_added} total new added.\n")
+        total_updated += category_updated
+        print(f"Finished '{category_name}': {category_added} new, {category_updated} updated.\n")
         
     conn.close()
-    print(f"Scraper finished completely. Added {total_added} total new mods.")
+    print(f"Scraper finished! Added {total_added} new mods, updated stats for {total_updated} mods.")
 
 if __name__ == "__main__":
     run_scraper()
