@@ -63,8 +63,8 @@ def run_scraper():
         row = cursor.fetchone()
         start_page = row[0] if row else 1
         
-        # Scrape 3 pages per category per run
-        pages_to_scrape = 3
+        # Scrape that amount of pages per category per run
+        pages_to_scrape = 10
         pages_scraped = 0
         current_page = start_page
         
