@@ -1,9 +1,9 @@
 import os
 import sqlite3
+import httpx
 from bs4 import BeautifulSoup
 from datetime import date
 import time
-from playwright.sync_api import sync_playwright
 
 REPO_DB_PATH = "databases/mods.db"
 
@@ -20,6 +20,10 @@ CATEGORIES = {
 }
 
 def run_scraper():
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+    }
+    
     os.makedirs(os.path.dirname(REPO_DB_PATH), exist_ok=True)
     conn = sqlite3.connect(REPO_DB_PATH)
     cursor = conn.cursor()
@@ -39,49 +43,65 @@ def run_scraper():
 
     total_added = 0
     
-    with sync_playwright() as p:
-        browser = p.chromium.launch(headless=True)
-        page = browser.new_page()
+    for category_name, base_url in CATEGORIES.items():
+        category_added = 0
+        page = 1
+        max_pages = 3  # Scrapes top 3 pages (~60 mods) per category per run
         
-        for category_name, base_url in CATEGORIES.items():
-            print(f"Scraping category: {category_name}")
-            page.goto(base_url, wait_until="domcontentloaded")
+        while page <= max_pages:
+            target_url = base_url if page == 1 else f"{base_url}page-{page}"
             
-            # Give the page a moment to execute scripts/render items
-            time.sleep(3)
+            response = httpx.get(target_url, headers=headers, follow_redirects=True)
+            if response.status_code != 200:
+                print(f"[{category_name}] Page {page} skipped (Status {response.status_code})")
+                break
+
+            soup = BeautifulSoup(response.text, "html.parser")
             
-            html = page.content()
-            soup = BeautifulSoup(html, "html.parser")
+            # XenForo 1.x Resource Manager uses .resourceListItem
+            items = soup.select(".resourceListItem")
+            print(f"[{category_name}] Page {page}: Found {len(items)} items.")
             
-            # XenForo resource items use .structItem
-            resource_items = soup.select(".structItem")
-            print(f"Found {len(resource_items)} items in {category_name}.")
-            
-            category_added = 0
-            for item in resource_items:
-                title_tag = item.select_one(".structItem-title a")
-                author_tag = item.select_one(".username")
+            if not items:
+                break
                 
-                if not title_tag:
+            page_new = 0
+            for item in items:
+                # XenForo 1.x title link is usually inside h3.title > a (sometimes after a prefix span)
+                title_links = item.select("h3.title a")
+                if not title_links:
                     continue
-                    
-                title = title_tag.text.strip()
+                
+                # Grab the last <a> tag in h3.title in case the first <a> is a category/version prefix tag
+                title = title_links[-1].text.strip()
+                
+                author_tag = item.select_one(".username")
                 author = author_tag.text.strip() if author_tag else "Unknown"
                 
+                # Grab thumbnail image if available
+                img_tag = item.select_one(".resourceIcon img")
+                image_url = img_tag["src"] if img_tag and img_tag.has_attr("src") else ""
+                if image_url and not image_url.startswith("http"):
+                    image_url = f"https://www.beamng.com/{image_url}"
+
                 cursor.execute("SELECT id FROM mods WHERE title = ?", (title,))
                 if cursor.fetchone() is None:
                     created_at = str(date.today())
                     cursor.execute(
                         "INSERT INTO mods (title, author, category, image_url, created_at) VALUES (?, ?, ?, ?, ?)",
-                        (title, author, category_name, "", created_at)
+                        (title, author, category_name, image_url, created_at)
                     )
+                    page_new += 1
                     category_added += 1
                     
             conn.commit()
-            total_added += category_added
-            print(f"Added {category_added} new mods from {category_name}.\n")
+            print(f"  -> Added {page_new} new mods.")
             
-        browser.close()
+            page += 1
+            time.sleep(1)
+            
+        total_added += category_added
+        print(f"Finished '{category_name}': {category_added} total new added.\n")
         
     conn.close()
     print(f"Scraper finished completely. Added {total_added} total new mods.")
