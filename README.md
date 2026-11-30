@@ -32,3 +32,31 @@ The API is live at: `https://beamng-api.neondoesstuff.com`
    ```bash
    git clone https://github.com/Neon727/BeamNG-Mod-Index-API
    cd BeamNG-Mod-Index-API
+   ```
+
+2. **Install dependencies**:
+   ```bash
+   pip install -r requirements.txt
+   ```
+
+3. **Run the API locally**:
+   ```bash
+   cd api
+   uvicorn main:app --reload
+   ```
+
+4. **Run the Scraper locally**:
+   ```bash
+   python scraper.py
+   ```
+
+## ⚙️ Environment Variables
+
+To run the API on Vercel or locally, you need the following environment variables (defined in a `.env` file locally, or in Vercel Project Settings):
+
+*   `GITHUB_TOKEN`: Your GitHub Personal Access Token (for uploading images/mods via POST).
+*   `GITHUB_REPO`: The repo path, e.g., `Neon727/BeamNG-Mod-Index-API`.
+*   `GITHUB_BRANCH`: The branch to use (default: `main`).
+
+## 📜 License
+MIT License
