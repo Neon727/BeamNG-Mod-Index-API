@@ -188,7 +188,7 @@ async def create_mod(
         "author": author,
         "category": category,
         "image_url": raw_image_url,
-        "created_at": created_at,
+        "indexed_at": created_at,
     }
 
 
