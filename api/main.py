@@ -11,7 +11,6 @@ from dotenv import load_dotenv
 load_dotenv()
 app = FastAPI(title="BeamNG Mod API")
 
-# Vercel allows writing to /tmp in serverless functions
 TMP_DB_PATH = "/tmp/mods.db"
 
 GITHUB_TOKEN = os.getenv("GITHUB_TOKEN")
@@ -20,13 +19,11 @@ GITHUB_BRANCH = os.getenv("GITHUB_BRANCH", "main")
 
 
 def get_db():
-    # On cold start, /tmp is empty. Download the latest DB from GitHub.
     if not os.path.exists(TMP_DB_PATH):
         if not GITHUB_REPO:
             raise HTTPException(status_code=500, detail="GITHUB_REPO env var is missing")
             
         raw_db_url = f"https://raw.githubusercontent.com/{GITHUB_REPO}/{GITHUB_BRANCH}/databases/mods.db"
-        print(f"Downloading latest DB from {raw_db_url}...")
         
         with httpx.Client(follow_redirects=True) as client:
             res = client.get(raw_db_url)
@@ -34,8 +31,6 @@ def get_db():
                 with open(TMP_DB_PATH, "wb") as f:
                     f.write(res.content)
             else:
-                # Fallback: If the DB doesn't exist in the repo yet, create a blank one
-                print("DB not found on GitHub. Creating a blank one.")
                 conn = sqlite3.connect(TMP_DB_PATH)
                 cursor = conn.cursor()
                 cursor.execute("""
@@ -61,8 +56,8 @@ def startup_db():
     conn = get_db()
     conn.close()
 
+
 async def commit_file_to_github(repo_path: str, file_bytes: bytes, commit_msg: str):
-    """Creates or updates a file in your GitHub repo using the GitHub REST API."""
     if not GITHUB_TOKEN or not GITHUB_REPO:
         raise HTTPException(status_code=500, detail="GitHub credentials not configured")
 
@@ -94,6 +89,49 @@ async def commit_file_to_github(repo_path: str, file_bytes: bytes, commit_msg: s
             )
 
 
+# --- NEW ROUTE: GET Single Mod by ID ---
+@app.get("/mods/{mod_id}", summary="Get a single mod by ID")
+def get_mod(mod_id: int):
+    conn = get_db()
+    cursor = conn.cursor()
+    cursor.execute("SELECT * FROM mods WHERE id = ?", (mod_id,))
+    row = cursor.fetchone()
+    conn.close()
+    
+    if not row:
+        raise HTTPException(status_code=404, detail="Mod not found")
+    
+    return dict(row)
+
+
+# --- NEW ROUTE: Get Categories & Counts ---
+@app.get("/categories", summary="Get all categories and their mod counts")
+def get_categories():
+    conn = get_db()
+    cursor = conn.cursor()
+    cursor.execute("SELECT category, COUNT(*) as count FROM mods GROUP BY category ORDER BY count DESC")
+    results = [dict(row) for row in cursor.fetchall()]
+    conn.close()
+    return {"categories": results}
+
+
+# --- NEW ROUTE: Get Global Stats ---
+@app.get("/stats", summary="Get global database statistics")
+def get_stats():
+    conn = get_db()
+    cursor = conn.cursor()
+    cursor.execute("SELECT COUNT(*) as total_mods, SUM(downloads) as total_downloads FROM mods")
+    row = cursor.fetchone()
+    conn.close()
+    
+    return {
+        "total_mods": row["total_mods"] if row["total_mods"] else 0,
+        "total_downloads": row["total_downloads"] if row["total_downloads"] else 0
+    }
+
+
+# ... (Keep your existing POST /mods, GET /mods, and GET /mods/search routes below this) ...
+
 @app.post("/mods", summary="Upload a new mod with an image and commit to GitHub")
 async def create_mod(
     title: str = Form(...),
@@ -101,7 +139,6 @@ async def create_mod(
     category: str = Form(...),
     image: UploadFile = File(...),
 ):
-    # 1. Push image to GitHub images/ folder
     image_bytes = await image.read()
     repo_image_path = f"images/{image.filename}"
     await commit_file_to_github(
@@ -112,7 +149,6 @@ async def create_mod(
 
     raw_image_url = f"https://raw.githubusercontent.com/{GITHUB_REPO}/{GITHUB_BRANCH}/{repo_image_path}"
 
-    # 2. Insert record into SQLite database in /tmp
     conn = get_db()
     cursor = conn.cursor()
     created_at = str(date.today())
@@ -124,7 +160,6 @@ async def create_mod(
     conn.commit()
     conn.close()
 
-    # 3. Commit the updated SQLite database back to databases/mods.db in GitHub
     with open(TMP_DB_PATH, "rb") as db_file:
         db_bytes = db_file.read()
 
@@ -142,7 +177,6 @@ async def create_mod(
         "image_url": raw_image_url,
         "created_at": created_at,
     }
-
 
 @app.get("/mods", summary="Get paginated list of mods")
 def get_mods(
