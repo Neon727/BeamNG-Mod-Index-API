@@ -49,7 +49,8 @@ def run_scraper():
         max_pages = 3  # Scrapes top 3 pages (~60 mods) per category per run
         
         while page <= max_pages:
-            target_url = base_url if page == 1 else f"{base_url}page-{page}"
+            # FIX: Use the correct ?page= query string for pagination
+            target_url = base_url if page == 1 else f"{base_url}?page={page}"
             
             response = httpx.get(target_url, headers=headers, follow_redirects=True)
             if response.status_code != 200:
@@ -67,18 +68,25 @@ def run_scraper():
                 
             page_new = 0
             for item in items:
-                # XenForo 1.x title link is usually inside h3.title > a (sometimes after a prefix span)
+                # Title (unchanged)
                 title_links = item.select("h3.title a")
                 if not title_links:
                     continue
-                
-                # Grab the last <a> tag in h3.title in case the first <a> is a category/version prefix tag
                 title = title_links[-1].text.strip()
                 
-                author_tag = item.select_one(".username")
+                # FIX: More specific selector for author inside .resourceDetails
+                author_tag = item.select_one(".resourceDetails .username") or item.select_one(".resourceDetails a")
                 author = author_tag.text.strip() if author_tag else "Unknown"
                 
-                # Grab thumbnail image if available
+                # FIX: Extract download count from the .resourceStats block
+                downloads_tag = item.select_one(".resourceStats dl dd")
+                if downloads_tag:
+                    downloads_text = downloads_tag.text.strip().replace(",", "")
+                    downloads = int(downloads_text) if downloads_text.isdigit() else 0
+                else:
+                    downloads = 0
+                
+                # Image (unchanged)
                 img_tag = item.select_one(".resourceIcon img")
                 image_url = img_tag["src"] if img_tag and img_tag.has_attr("src") else ""
                 if image_url and not image_url.startswith("http"):
@@ -88,8 +96,8 @@ def run_scraper():
                 if cursor.fetchone() is None:
                     created_at = str(date.today())
                     cursor.execute(
-                        "INSERT INTO mods (title, author, category, image_url, created_at) VALUES (?, ?, ?, ?, ?)",
-                        (title, author, category_name, image_url, created_at)
+                        "INSERT INTO mods (title, author, category, image_url, downloads, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+                        (title, author, category_name, image_url, downloads, created_at)
                     )
                     page_new += 1
                     category_added += 1
