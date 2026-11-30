@@ -161,7 +161,7 @@ def run_scraper():
             current_page += 1
             pages_scraped += 1
             
-            cursor.execute("UPDATE scraper_state SET last_page = ? WHERE category = ?", (current_page, category_name))
+           cursor.execute("""INSERT INTO scraper_state (category, last_page) VALUES (?, ?) ON CONFLICT(category) DO UPDATE SET last_page = excluded.last_page""", (category_name, current_page))
             conn.commit()
             
             time.sleep(1)
