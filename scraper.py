@@ -29,6 +29,7 @@ def run_scraper():
     conn = sqlite3.connect(REPO_DB_PATH)
     cursor = conn.cursor()
     
+    # 1. Create the Mods table
     cursor.execute("""
         CREATE TABLE IF NOT EXISTS mods (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -40,54 +41,70 @@ def run_scraper():
             created_at TEXT NOT NULL
         )
     """)
+    
+    # 2. Create the State table to remember pagination
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS scraper_state (
+            category TEXT PRIMARY KEY,
+            last_page INTEGER DEFAULT 1
+        )
+    """)
     conn.commit()
 
     total_added = 0
     
     for category_name, base_url in CATEGORIES.items():
         category_added = 0
-        page = 1
-        max_pages = 20  # Scrapes this amount of pages per category per run
         
-        while page <= max_pages:
-            # Correct pagination format for XenForo
-            target_url = base_url if page == 1 else f"{base_url}?page={page}"
+        # Get the last page we scraped for this category
+        cursor.execute("SELECT last_page FROM scraper_state WHERE category = ?", (category_name,))
+        row = cursor.fetchone()
+        start_page = row[0] if row else 1
+        
+        # Scrape 3 pages per category per run (can change this)
+        pages_to_scrape = 10
+        pages_scraped = 0
+        current_page = start_page
+        
+        while pages_scraped < pages_to_scrape:
+            target_url = base_url if current_page == 1 else f"{base_url}?page={current_page}"
             
             response = httpx.get(target_url, headers=headers, follow_redirects=True)
-            if response.status_code != 200:
-                print(f"[{category_name}] Page {page} skipped (Status {response.status_code})")
+            
+            # If we hit a 404, we've reached the end of the category. Reset to page 1.
+            if response.status_code == 404:
+                print(f"[{category_name}] Reached end of category at page {current_page}. Resetting to page 1.")
+                cursor.execute("UPDATE scraper_state SET last_page = 1 WHERE category = ?", (category_name,))
+                conn.commit()
                 break
 
             soup = BeautifulSoup(response.text, "html.parser")
-            
-            # XenForo 1.x Resource Manager uses .resourceListItem
             items = soup.select(".resourceListItem")
-            print(f"[{category_name}] Page {page}: Found {len(items)} items.")
+            print(f"[{category_name}] Page {current_page}: Found {len(items)} items.")
             
+            # If page is empty, reset to 1
             if not items:
+                print(f"[{category_name}] No items found on page {current_page}. Resetting to page 1.")
+                cursor.execute("UPDATE scraper_state SET last_page = 1 WHERE category = ?", (category_name,))
+                conn.commit()
                 break
                 
             page_new = 0
             for item in items:
-                # --- 1. TITLE & URL ---
                 title_links = item.select("h3.title a")
                 if not title_links:
                     continue
                 title = title_links[-1].text.strip()
                 mod_link = title_links[-1].get("href", "")
 
-                # --- 2. AUTHOR ---
                 author_tag = item.select_one(".resourceDetails .username") or item.select_one(".resourceDetails a")
                 author = author_tag.text.strip() if author_tag else "Unknown"
 
-                # --- 3. DOWNLOADS (Bulletproof Logic) ---
                 downloads = 0
                 stats_block = item.select_one(".resourceStats")
                 if stats_block:
-                    # Loop through all <dt> tags to find the one that says "Downloads"
                     for dt in stats_block.select("dt"):
                         if "download" in dt.text.lower():
-                            # Grab the <dd> tag immediately following the "Downloads" <dt>
                             dd = dt.find_next_sibling("dd")
                             if dd:
                                 digits = re.sub(r"[^\d]", "", dd.text)
@@ -95,7 +112,6 @@ def run_scraper():
                                     downloads = int(digits)
                             break
 
-                # --- 4. IMAGE (With fallback logic) ---
                 image_url = ""
                 img_tag = item.select_one(".resourceIcon img")
                 if img_tag:
@@ -103,7 +119,6 @@ def run_scraper():
                     if img_src and "resource_icon.png" not in img_src:
                         image_url = f"https://www.beamng.com/{img_src.lstrip('/')}" if not img_src.startswith("http") else img_src
 
-                # If no image was found (or it was the default icon), construct it manually
                 if not image_url:
                     id_match = re.search(r"\.(\d+)", mod_link)
                     if id_match:
@@ -111,7 +126,6 @@ def run_scraper():
                         folder = str(int(resource_id) // 1000)
                         image_url = f"https://www.beamng.com/data/resource_icons/{folder}/{resource_id}.jpg"
 
-                # --- 5. INSERT INTO DATABASE ---
                 cursor.execute("SELECT id FROM mods WHERE title = ?", (title,))
                 if cursor.fetchone() is None:
                     created_at = str(date.today())
@@ -125,7 +139,13 @@ def run_scraper():
             conn.commit()
             print(f"  -> Added {page_new} new mods.")
             
-            page += 1
+            current_page += 1
+            pages_scraped += 1
+            
+            # Update the state table for the next run
+            cursor.execute("UPDATE scraper_state SET last_page = ? WHERE category = ?", (current_page, category_name))
+            conn.commit()
+            
             time.sleep(1)
             
         total_added += category_added
