@@ -1,2 +1,5 @@
 httpx
+beautifulsoup4
 fastapi
+uvicorn
+python-multipart
