@@ -47,7 +47,7 @@ def run_scraper():
     for category_name, base_url in CATEGORIES.items():
         category_added = 0
         page = 1
-        max_pages = 50  # Scrapes this amount of pages per category per run
+        max_pages = 20  # Scrapes this amount of pages per category per run
         
         while page <= max_pages:
             # Correct pagination format for XenForo
