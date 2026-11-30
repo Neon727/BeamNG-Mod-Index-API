@@ -57,6 +57,24 @@ def startup_db():
     conn.close()
 
 
+# --- NEW ROUTE: Root / Health Check ---
+@app.get("/", summary="API Root & Health Check")
+def read_root():
+    return {
+        "message": "Welcome to the BeamNG Mod Index API!",
+        "status": "online",
+        "documentation": "Visit /docs for interactive Swagger UI",
+        "available_endpoints": {
+            "get_mods": "/mods?page=1&limit=10&category=vehicles",
+            "get_single_mod": "/mods/{mod_id}",
+            "search_mods": "/mods/search?q=tow",
+            "get_categories": "/categories",
+            "get_stats": "/stats"
+        }
+    }
+# ---------------------------------------
+
+
 async def commit_file_to_github(repo_path: str, file_bytes: bytes, commit_msg: str):
     if not GITHUB_TOKEN or not GITHUB_REPO:
         raise HTTPException(status_code=500, detail="GitHub credentials not configured")
@@ -89,7 +107,6 @@ async def commit_file_to_github(repo_path: str, file_bytes: bytes, commit_msg: s
             )
 
 
-# --- NEW ROUTE: GET Single Mod by ID ---
 @app.get("/mods/{mod_id}", summary="Get a single mod by ID")
 def get_mod(mod_id: int):
     conn = get_db()
@@ -104,7 +121,6 @@ def get_mod(mod_id: int):
     return dict(row)
 
 
-# --- NEW ROUTE: Get Categories & Counts ---
 @app.get("/categories", summary="Get all categories and their mod counts")
 def get_categories():
     conn = get_db()
@@ -115,7 +131,6 @@ def get_categories():
     return {"categories": results}
 
 
-# --- NEW ROUTE: Get Global Stats ---
 @app.get("/stats", summary="Get global database statistics")
 def get_stats():
     conn = get_db()
@@ -129,8 +144,6 @@ def get_stats():
         "total_downloads": row["total_downloads"] if row["total_downloads"] else 0
     }
 
-
-# ... (Keep your existing POST /mods, GET /mods, and GET /mods/search routes below this) ...
 
 @app.post("/mods", summary="Upload a new mod with an image and commit to GitHub")
 async def create_mod(
@@ -177,6 +190,7 @@ async def create_mod(
         "image_url": raw_image_url,
         "created_at": created_at,
     }
+
 
 @app.get("/mods", summary="Get paginated list of mods")
 def get_mods(
