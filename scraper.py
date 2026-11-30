@@ -54,6 +54,10 @@ def run_scraper():
             target_url = base_url if page == 1 else f"{base_url}page-{page}"
             
             response = httpx.get(target_url, headers=headers, follow_redirects=True)
+            # Print the raw HTML slice to the GitHub Actions console
+            print("--- HTML SNIPPET START ---")
+            print(response.text[:3000])
+            print("--- HTML SNIPPET END ---")
             if response.status_code != 200:
                 print(f"Skipping {category_name} page {page}: Status {response.status_code}")
                 break
