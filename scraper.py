@@ -4,15 +4,16 @@ import httpx
 from bs4 import BeautifulSoup
 from datetime import date
 import time
+import re
 
 REPO_DB_PATH = "databases/mods.db"
 
-# Verified BeamNG resource category URLs
+# Corrected official BeamNG mod categories
 CATEGORIES = {
     "vehicles": "https://www.beamng.com/resources/categories/vehicles.2/",
     "scenarios": "https://www.beamng.com/resources/categories/scenarios.8/",
     "maps": "https://www.beamng.com/resources/categories/terrains-levels-maps.9/",
-    "ui_apps": "https://www.beamng.com/resources/categories/user-interface-apps.10/", # Let's verify or use correct ID if needed
+    "ui_apps": "https://www.beamng.com/resources/categories/user-interface-apps.10/",
     "sounds": "https://www.beamng.com/resources/categories/sounds.11/",
     "license_plates": "https://www.beamng.com/resources/categories/license-plates.12/",
     "track_builder": "https://www.beamng.com/resources/categories/track-builder.13/",
@@ -24,6 +25,7 @@ CATEGORIES = {
 def run_scraper():
     headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
     
+    # Auto-create databases folder and db if missing
     os.makedirs(os.path.dirname(REPO_DB_PATH), exist_ok=True)
     conn = sqlite3.connect(REPO_DB_PATH)
     cursor = conn.cursor()
@@ -46,7 +48,7 @@ def run_scraper():
     for category_name, base_url in CATEGORIES.items():
         category_added = 0
         page = 1
-        max_pages = 2  # Test with 2 pages first to verify parsing
+        max_pages = 2  # Test with 2 pages first
         
         while page <= max_pages:
             target_url = base_url if page == 1 else f"{base_url}page-{page}"
@@ -58,25 +60,34 @@ def run_scraper():
 
             soup = BeautifulSoup(response.text, "html.parser")
             
-            # XenForo resource items can use .structItem or .resourceItem depending on the skin
-            resource_items = soup.select(".structItem, .resourceItem")
-            print(f"[{category_name}] Page {page}: Found {len(resource_items)} resource items.")
+            # Find all resource links using regex pattern matching XenForo resource URLs
+            resource_links = soup.find_all("a", href=re.compile(r"/resources/[^/]+\.\d+/?"))
+            print(f"[{category_name}] Page {page}: Found {len(resource_links)} potential resource links.")
             
-            if not resource_items:
+            if not resource_links:
                 break
                 
             page_new_mods = 0
-            for item in resource_items:
-                # Try multiple common XenForo title selectors
-                title_tag = item.select_one(".structItem-title a, .resourceItem-title a")
-                author_tag = item.select_one(".username, .muted a")
-                
-                if not title_tag:
+            seen_titles = set()
+            
+            for link in resource_links:
+                title = link.text.strip()
+                # Filter out invalid or navigation text
+                if not title or len(title) < 3 or "Page" in title or "Go" in title:
                     continue
-                    
-                title = title_tag.text.strip()
-                author = author_tag.text.strip() if author_tag else "Unknown"
+                if title in seen_titles:
+                    continue
+                seen_titles.add(title)
                 
+                # Attempt to extract author from parent container if available
+                author = "Unknown"
+                parent = link.find_parent("div", class_=["structItem", "resourceItem", "contentRow", "listBlock"])
+                if parent:
+                    author_tag = parent.select_one(".username, .muted a, .structItem-minor a")
+                    if author_tag:
+                        author = author_tag.text.strip()
+                
+                # Check if mod already exists
                 cursor.execute("SELECT id FROM mods WHERE title = ?", (title,))
                 if cursor.fetchone() is None:
                     created_at = str(date.today())
