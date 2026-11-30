@@ -29,20 +29,21 @@ def run_scraper():
     conn = sqlite3.connect(REPO_DB_PATH)
     cursor = conn.cursor()
     
-    # 1. Create the Mods table
+    # 1. Create the Mods table (Added mod_url)
     cursor.execute("""
         CREATE TABLE IF NOT EXISTS mods (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             title TEXT NOT NULL,
             author TEXT NOT NULL,
             category TEXT NOT NULL,
+            mod_url TEXT,
             image_url TEXT,
             downloads INTEGER DEFAULT 0,
             created_at TEXT NOT NULL
         )
     """)
     
-    # 2. Create the State table to remember pagination
+    # 2. Create the State table
     cursor.execute("""
         CREATE TABLE IF NOT EXISTS scraper_state (
             category TEXT PRIMARY KEY,
@@ -58,12 +59,10 @@ def run_scraper():
         category_added = 0
         category_updated = 0
         
-        # Get the last page we scraped for this category
         cursor.execute("SELECT last_page FROM scraper_state WHERE category = ?", (category_name,))
         row = cursor.fetchone()
         start_page = row[0] if row else 1
         
-        # Scrape that amount of pages per category per run
         pages_to_scrape = 10
         pages_scraped = 0
         current_page = start_page
@@ -98,6 +97,9 @@ def run_scraper():
                     continue
                 title = title_links[-1].text.strip()
                 mod_link = title_links[-1].get("href", "")
+                
+                # --- Construct Full Mod URL ---
+                mod_url = f"https://www.beamng.com{mod_link}" if mod_link.startswith("/") else mod_link
 
                 author_tag = item.select_one(".resourceDetails .username") or item.select_one(".resourceDetails a")
                 author = author_tag.text.strip() if author_tag else "Unknown"
@@ -130,27 +132,25 @@ def run_scraper():
                         folder = str(int(resource_id) // 1000)
                         image_url = f"https://www.beamng.com/data/resource_icons/{folder}/{resource_id}.jpg"
 
-                # --- Database Logic: Insert or Update ---
-                cursor.execute("SELECT id, downloads, image_url FROM mods WHERE title = ?", (title,))
+                # --- Database Logic ---
+                cursor.execute("SELECT id, downloads, image_url, mod_url FROM mods WHERE title = ?", (title,))
                 existing = cursor.fetchone()
 
                 if existing is None:
-                    # Mod doesn't exist, insert it
                     created_at = str(date.today())
                     cursor.execute(
-                        "INSERT INTO mods (title, author, category, image_url, downloads, created_at) VALUES (?, ?, ?, ?, ?, ?)",
-                        (title, author, category_name, image_url, downloads, created_at)
+                        "INSERT INTO mods (title, author, category, mod_url, image_url, downloads, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                        (title, author, category_name, mod_url, image_url, downloads, created_at)
                     )
                     page_new += 1
                     category_added += 1
                 else:
-                    # Mod exists, check if stats have changed
-                    existing_id, existing_downloads, existing_image = existing
+                    existing_id, existing_downloads, existing_image, existing_url = existing
                     
-                    if downloads != existing_downloads or image_url != existing_image:
+                    if downloads != existing_downloads or image_url != existing_image or mod_url != existing_url:
                         cursor.execute(
-                            "UPDATE mods SET downloads = ?, image_url = ? WHERE id = ?",
-                            (downloads, image_url, existing_id)
+                            "UPDATE mods SET downloads = ?, image_url = ?, mod_url = ? WHERE id = ?",
+                            (downloads, image_url, mod_url, existing_id)
                         )
                         page_updated += 1
                         category_updated += 1
@@ -161,7 +161,6 @@ def run_scraper():
             current_page += 1
             pages_scraped += 1
             
-            # Update the state table for the next run
             cursor.execute("UPDATE scraper_state SET last_page = ? WHERE category = ?", (current_page, category_name))
             conn.commit()
             
