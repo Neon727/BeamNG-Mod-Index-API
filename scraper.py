@@ -59,8 +59,12 @@ def run_scraper():
                 target_url = f"{base_url}page-{page}"
                 
             response = httpx.get(target_url, headers=headers, follow_redirects=True)
-            if response.status_code != 200 or len(response.text) < 1000:
+            print(f"Status: {response.status_code}, Length: {len(response.text)}")
+            
+            if response.status_code != 200:
+                print(f"Blocked or error! Response: {response.text[:300]}")
                 break
+
 
             soup = BeautifulSoup(response.text, "html.parser")
             resource_items = soup.select(".structItem")
