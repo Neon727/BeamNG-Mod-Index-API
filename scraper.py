@@ -4,6 +4,7 @@ import httpx
 from bs4 import BeautifulSoup
 from datetime import date
 import time
+import re
 
 REPO_DB_PATH = "databases/mods.db"
 
@@ -46,10 +47,10 @@ def run_scraper():
     for category_name, base_url in CATEGORIES.items():
         category_added = 0
         page = 1
-        max_pages = 20  # adjust to how deep you want it to go per run
+        max_pages = 3  # Scrapes top 3 pages (~60 mods) per category per run
         
         while page <= max_pages:
-            # FIX: Use the correct ?page= query string for pagination
+            # Correct pagination format for XenForo
             target_url = base_url if page == 1 else f"{base_url}?page={page}"
             
             response = httpx.get(target_url, headers=headers, follow_redirects=True)
@@ -68,30 +69,49 @@ def run_scraper():
                 
             page_new = 0
             for item in items:
-                # Title (unchanged)
+                # --- 1. TITLE & URL ---
                 title_links = item.select("h3.title a")
                 if not title_links:
                     continue
                 title = title_links[-1].text.strip()
-                
-                # FIX: More specific selector for author inside .resourceDetails
+                mod_link = title_links[-1].get("href", "")
+
+                # --- 2. AUTHOR ---
                 author_tag = item.select_one(".resourceDetails .username") or item.select_one(".resourceDetails a")
                 author = author_tag.text.strip() if author_tag else "Unknown"
-                
-                # FIX: Extract download count from the .resourceStats block
-                downloads_tag = item.select_one(".resourceStats dl dd")
-                if downloads_tag:
-                    downloads_text = downloads_tag.text.strip().replace(",", "")
-                    downloads = int(downloads_text) if downloads_text.isdigit() else 0
-                else:
-                    downloads = 0
-                
-                # Image (unchanged)
-                img_tag = item.select_one(".resourceIcon img")
-                image_url = img_tag["src"] if img_tag and img_tag.has_attr("src") else ""
-                if image_url and not image_url.startswith("http"):
-                    image_url = f"https://www.beamng.com/{image_url}"
 
+                # --- 3. DOWNLOADS (Bulletproof Logic) ---
+                downloads = 0
+                stats_block = item.select_one(".resourceStats")
+                if stats_block:
+                    # Loop through all <dt> tags to find the one that says "Downloads"
+                    for dt in stats_block.select("dt"):
+                        if "download" in dt.text.lower():
+                            # Grab the <dd> tag immediately following the "Downloads" <dt>
+                            dd = dt.find_next_sibling("dd")
+                            if dd:
+                                digits = re.sub(r"[^\d]", "", dd.text)
+                                if digits:
+                                    downloads = int(digits)
+                            break
+
+                # --- 4. IMAGE (With fallback logic) ---
+                image_url = ""
+                img_tag = item.select_one(".resourceIcon img")
+                if img_tag:
+                    img_src = img_tag.get("data-src") or img_tag.get("src", "")
+                    if img_src and "resource_icon.png" not in img_src:
+                        image_url = f"https://www.beamng.com/{img_src.lstrip('/')}" if not img_src.startswith("http") else img_src
+
+                # If no image was found (or it was the default icon), construct it manually
+                if not image_url:
+                    id_match = re.search(r"\.(\d+)", mod_link)
+                    if id_match:
+                        resource_id = id_match.group(1)
+                        folder = str(int(resource_id) // 1000)
+                        image_url = f"https://www.beamng.com/data/resource_icons/{folder}/{resource_id}.jpg"
+
+                # --- 5. INSERT INTO DATABASE ---
                 cursor.execute("SELECT id FROM mods WHERE title = ?", (title,))
                 if cursor.fetchone() is None:
                     created_at = str(date.today())
