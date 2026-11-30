@@ -11,49 +11,55 @@ from dotenv import load_dotenv
 load_dotenv()
 app = FastAPI(title="BeamNG Mod API")
 
-# Paths relative to the root directory / api/ folder setup
-# Parent directory contains the persistent databases folder
-PARENT_DB_PATH = "../databases/mods.db"
+# Vercel allows writing to /tmp in serverless functions
 TMP_DB_PATH = "/tmp/mods.db"
 
 GITHUB_TOKEN = os.getenv("GITHUB_TOKEN")
-GITHUB_REPO = os.getenv("GITHUB_REPO")  # e.g., "username/beamng-api"
+GITHUB_REPO = os.getenv("GITHUB_REPO")
 GITHUB_BRANCH = os.getenv("GITHUB_BRANCH", "main")
 
 
 def get_db():
-    # Copy database from parent databases/ folder to /tmp on first request if missing
+    # On cold start, /tmp is empty. Download the latest DB from GitHub.
     if not os.path.exists(TMP_DB_PATH):
-        if os.path.exists(PARENT_DB_PATH):
-            shutil.copyfile(PARENT_DB_PATH, TMP_DB_PATH)
-        else:
-            # Fallback blank database initialization if none exists yet
-            conn = sqlite3.connect(TMP_DB_PATH)
-            conn.close()
+        if not GITHUB_REPO:
+            raise HTTPException(status_code=500, detail="GITHUB_REPO env var is missing")
             
+        raw_db_url = f"https://raw.githubusercontent.com/{GITHUB_REPO}/{GITHUB_BRANCH}/databases/mods.db"
+        print(f"Downloading latest DB from {raw_db_url}...")
+        
+        with httpx.Client(follow_redirects=True) as client:
+            res = client.get(raw_db_url)
+            if res.status_code == 200:
+                with open(TMP_DB_PATH, "wb") as f:
+                    f.write(res.content)
+            else:
+                # Fallback: If the DB doesn't exist in the repo yet, create a blank one
+                print("DB not found on GitHub. Creating a blank one.")
+                conn = sqlite3.connect(TMP_DB_PATH)
+                cursor = conn.cursor()
+                cursor.execute("""
+                    CREATE TABLE IF NOT EXISTS mods (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        title TEXT NOT NULL,
+                        author TEXT NOT NULL,
+                        category TEXT NOT NULL,
+                        image_url TEXT,
+                        downloads INTEGER DEFAULT 0,
+                        created_at TEXT NOT NULL
+                    )
+                """)
+                conn.commit()
+                conn.close()
+                
     conn = sqlite3.connect(TMP_DB_PATH)
     conn.row_factory = sqlite3.Row
     return conn
 
-
 @app.on_event("startup")
 def startup_db():
     conn = get_db()
-    cursor = conn.cursor()
-    cursor.execute("""
-        CREATE TABLE IF NOT EXISTS mods (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            title TEXT NOT NULL,
-            author TEXT NOT NULL,
-            category TEXT NOT NULL,
-            image_url TEXT,
-            downloads INTEGER DEFAULT 0,
-            created_at TEXT NOT NULL
-        )
-    """)
-    conn.commit()
     conn.close()
-
 
 async def commit_file_to_github(repo_path: str, file_bytes: bytes, commit_msg: str):
     """Creates or updates a file in your GitHub repo using the GitHub REST API."""
