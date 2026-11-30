@@ -46,7 +46,7 @@ def run_scraper():
     for category_name, base_url in CATEGORIES.items():
         category_added = 0
         page = 1
-        max_pages = 3  # Scrapes top 3 pages (~60 mods) per category per run
+        max_pages = 5  # adjust to how deep you want it to go per run
         
         while page <= max_pages:
             # FIX: Use the correct ?page= query string for pagination
