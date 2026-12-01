@@ -19,6 +19,15 @@ load_dotenv()
 
 app = FastAPI(title="BeamNG Mod API")
 
+# Enable CORS for public access
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],  # Allows requests from any origin (ideal for public APIs)
+    allow_credentials=True,
+    allow_methods=["*"],  # Allows all methods (GET, POST, etc.)
+    allow_headers=["*"],  # Allows all headers
+)
+
 TMP_DB_PATH = "/tmp/mods.db"
 
 GITHUB_TOKEN = os.getenv("GITHUB_TOKEN")
