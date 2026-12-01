@@ -178,7 +178,6 @@ async def create_mod(
         "created_at": created_at,
     }
 
-
 @app.get("/mods", summary="Get paginated list of mods")
 def get_mods(
     page: int = Query(1, ge=1),
@@ -202,6 +201,14 @@ def get_mods(
     conn.close()
     return {"page": page, "limit": limit, "total": total_count, "data": mods}
 
+@app.get("/mods/search", summary="Search mods by title")
+def search_mods(q: str = Query(..., min_length=1)):
+    conn = get_db()
+    cursor = conn.cursor()
+    cursor.execute("SELECT * FROM mods WHERE title LIKE ?", (f"%{q}%",))
+    mods = [dict(row) for row in cursor.fetchall()]
+    conn.close()
+    return {"query": q, "results_count": len(mods), "data": mods}
 
 @app.get("/mods/{mod_id}", summary="Get a single mod by ID")
 def get_mod(mod_id: int):
