@@ -69,7 +69,7 @@ def run_scraper():
             mod_url TEXT,
             image_url TEXT,
             downloads INTEGER DEFAULT 0,
-            created_at TEXT NOT NULL
+            indexed_at TEXT NOT NULL
         )
         """
     )
@@ -238,7 +238,7 @@ def run_scraper():
                             """
                             INSERT INTO mods (
                                 title, author, category, mod_url,
-                                image_url, downloads, created_at
+                                image_url, downloads, indexed_at
                             )
                             VALUES (?, ?, ?, ?, ?, ?, ?)
                             """,
