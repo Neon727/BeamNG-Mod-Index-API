@@ -274,7 +274,7 @@ def run_scraper():
                 pages_scraped += 1
                 save_last_page(cursor, conn, category_name, current_page)
 
-                time.sleep(1)
+                time.sleep(0.5)
 
             total_added += category_added
             total_updated += category_updated
