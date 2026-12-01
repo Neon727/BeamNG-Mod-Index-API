@@ -76,14 +76,14 @@ def get_db():
             conn = sqlite3.connect(TMP_DB_PATH)
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS mods (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    id INTEGER PRIMARY KEY,
                     title TEXT NOT NULL,
                     author TEXT NOT NULL,
                     category TEXT NOT NULL,
                     mod_url TEXT,
                     image_url TEXT,
                     downloads INTEGER DEFAULT 0,
-                    created_at TEXT NOT NULL
+                    indexed_at TEXT NOT NULL
                 )
             """)
             conn.commit()
@@ -268,7 +268,6 @@ async def enforce_bulk_limit(request: Request):
 security = HTTPBasic()
 
 def verify_admin(credentials: HTTPBasicCredentials = Depends(security)):
-    # Use secrets.compare_digest to prevent timing attacks
     correct_password = secrets.compare_digest(credentials.password, ADMIN_SECRET)
     if not correct_password:
         raise HTTPException(
@@ -344,7 +343,6 @@ def revoke_key(key_hash: str = Form(...), username: str = Depends(verify_admin))
     with get_pg_connection() as conn:
         conn.execute("UPDATE api_keys SET revoked = TRUE WHERE key_hash = %s", (key_hash,))
         
-    # Redirect back to the dashboard
     return RedirectResponse(url="/dev", status_code=303)
 
 
@@ -446,7 +444,7 @@ def read_root():
         "status": "online",
         "documentation": "Visit /docs for interactive Swagger UI",
         "available_endpoints": {
-            "get_mods": "/mods?page=1&limit=10&category=vehicles",
+            "get_mods": "/mods?page=1&limit=10&category=vehicles&sort=downloads",
             "get_all_mods": "/mods/all (API key; 1 request/hour)",
             "search_mods": "/mods/search?q=tow",
             "get_categories": "/categories",
@@ -502,7 +500,7 @@ async def get_all_mods(request: Request):
     conn = get_db()
     try:
         cursor = conn.cursor()
-        cursor.execute("SELECT * FROM mods ORDER BY id")
+        cursor.execute("SELECT * FROM mods ORDER BY id DESC")
         mods = [dict(row) for row in cursor.fetchall()]
     finally:
         conn.close()
@@ -522,8 +520,19 @@ async def get_mods(
     page: int = Query(1, ge=1),
     limit: int = Query(10, ge=1, le=50),
     category: Optional[str] = Query(None),
+    sort: str = Query("newest", description="Sort by: newest, oldest, downloads, title"),
 ):
     await enforce_read_limit(request)
+    
+    # Prevent SQL Injection by whitelisting the sort columns
+    sort_options = {
+        "newest": "id DESC",          # Higher BeamNG IDs = newer mods
+        "oldest": "id ASC",
+        "downloads": "downloads DESC",
+        "title": "title ASC"
+    }
+    order_by = sort_options.get(sort, "id DESC")
+
     conn = get_db()
     try:
         cursor = conn.cursor()
@@ -531,13 +540,16 @@ async def get_mods(
 
         if category:
             cursor.execute(
-                "SELECT * FROM mods WHERE category = ? LIMIT ? OFFSET ?",
+                f"SELECT * FROM mods WHERE category = ? ORDER BY {order_by} LIMIT ? OFFSET ?",
                 (category, limit, offset),
             )
             mods = [dict(row) for row in cursor.fetchall()]
             cursor.execute("SELECT COUNT(*) FROM mods WHERE category = ?", (category,))
         else:
-            cursor.execute("SELECT * FROM mods LIMIT ? OFFSET ?", (limit, offset))
+            cursor.execute(
+                f"SELECT * FROM mods ORDER BY {order_by} LIMIT ? OFFSET ?",
+                (limit, offset)
+            )
             mods = [dict(row) for row in cursor.fetchall()]
             cursor.execute("SELECT COUNT(*) FROM mods")
 
