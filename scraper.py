@@ -16,10 +16,11 @@ CATEGORIES = {
     "scenarios": "https://www.beamng.com/resources/categories/scenarios.8/",
     "maps": "https://www.beamng.com/resources/categories/terrains-levels-maps.9/",
     "ui_apps": "https://www.beamng.com/resources/categories/user-interface-apps.10/",
-    "license_plates": "https://www.beamng.com/resources/categories/license-plates.12/",
-    "track_builder": "https://www.beamng.com/resources/categories/track-builder.13/",
-    "mods_of_mods": "https://www.beamng.com/resources/categories/mods-of-mods.14/",
-    "skins": "https://www.beamng.com/resources/categories/skins.15/",
+    "license_plates": "https://www.beamng.com/resources/categories/license-plates.15/",
+    "sounds": "https://www.beamng.com/resources/categories/sounds.13/",
+    "track_builder": "https://www.beamng.com/resources/categories/track-builder.17/",
+    "mods_of_mods": "https://www.beamng.com/resources/categories/mods-of-mods.7/",
+    "skins": "https://www.beamng.com/resources/categories/skins.12/",
     "automation": "https://www.beamng.com/resources/categories/automation.16/",
 }
 
