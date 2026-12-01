@@ -103,7 +103,7 @@ def run_scraper():
             row = cursor.fetchone()
             current_page = row[0] if row else 1
 
-            pages_to_scrape = 10
+            pages_to_scrape = 20
             pages_scraped = 0
 
             while pages_scraped < pages_to_scrape:
