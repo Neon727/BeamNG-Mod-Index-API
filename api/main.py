@@ -1,14 +1,22 @@
 import base64
+import hashlib
+import hmac
 import os
-import shutil
+import secrets
 import sqlite3
+import time
 from datetime import date
 from typing import Optional
+
 import httpx
-from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile
+import psycopg
+from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile
+from fastapi.responses import HTMLResponse, JSONResponse
+from psycopg.rows import dict_row
 from dotenv import load_dotenv
 
 load_dotenv()
+
 app = FastAPI(title="BeamNG Mod API")
 
 TMP_DB_PATH = "/tmp/mods.db"
@@ -17,47 +25,323 @@ GITHUB_TOKEN = os.getenv("GITHUB_TOKEN")
 GITHUB_REPO = os.getenv("GITHUB_REPO")
 GITHUB_BRANCH = os.getenv("GITHUB_BRANCH", "main")
 
+DATABASE_URL = os.getenv("DATABASE_URL")
+TURNSTILE_SITE_KEY = os.getenv("TURNSTILE_SITE_KEY")
+TURNSTILE_SECRET_KEY = os.getenv("TURNSTILE_SECRET_KEY")
+
+ANON_LIMIT = 15
+ANON_WINDOW_SECONDS = 60
+BULK_LIMIT = 1
+BULK_WINDOW_SECONDS = 60 * 60
+
+
+# ----------------------------
+# Existing GitHub-backed mod DB
+# ----------------------------
 
 def get_db():
     if not os.path.exists(TMP_DB_PATH):
         if not GITHUB_REPO:
             raise HTTPException(status_code=500, detail="GITHUB_REPO env var is missing")
-            
-        raw_db_url = f"https://raw.githubusercontent.com/{GITHUB_REPO}/{GITHUB_BRANCH}/databases/mods.db"
-        
-        with httpx.Client(follow_redirects=True) as client:
-            res = client.get(raw_db_url)
-            if res.status_code == 200:
-                with open(TMP_DB_PATH, "wb") as f:
-                    f.write(res.content)
-            else:
-                conn = sqlite3.connect(TMP_DB_PATH)
-                cursor = conn.cursor()
-                # Updated fallback table creation
-                cursor.execute("""
-                    CREATE TABLE IF NOT EXISTS mods (
-                        id INTEGER PRIMARY KEY AUTOINCREMENT,
-                        title TEXT NOT NULL,
-                        author TEXT NOT NULL,
-                        category TEXT NOT NULL,
-                        mod_url TEXT,
-                        image_url TEXT,
-                        downloads INTEGER DEFAULT 0,
-                        created_at TEXT NOT NULL
-                    )
-                """)
-                conn.commit()
-                conn.close()
-                
+
+        raw_db_url = (
+            f"https://raw.githubusercontent.com/{GITHUB_REPO}/"
+            f"{GITHUB_BRANCH}/databases/mods.db"
+        )
+
+        try:
+            with httpx.Client(follow_redirects=True, timeout=20) as client:
+                res = client.get(raw_db_url)
+        except httpx.HTTPError as exc:
+            raise HTTPException(status_code=502, detail=f"Could not fetch mod database: {exc}")
+
+        if res.status_code == 200:
+            with open(TMP_DB_PATH, "wb") as f:
+                f.write(res.content)
+        else:
+            # Useful for first-time/local startup. Normally scraper commits this file.
+            conn = sqlite3.connect(TMP_DB_PATH)
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS mods (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    title TEXT NOT NULL,
+                    author TEXT NOT NULL,
+                    category TEXT NOT NULL,
+                    mod_url TEXT,
+                    image_url TEXT,
+                    downloads INTEGER DEFAULT 0,
+                    created_at TEXT NOT NULL
+                )
+            """)
+            conn.commit()
+            conn.close()
+
     conn = sqlite3.connect(TMP_DB_PATH)
     conn.row_factory = sqlite3.Row
     return conn
 
+
+# ----------------------------
+# Neon API-key and rate-limit DB
+# ----------------------------
+
+def get_pg_connection():
+    if not DATABASE_URL:
+        raise HTTPException(status_code=500, detail="DATABASE_URL is not configured")
+    try:
+        return psycopg.connect(DATABASE_URL, row_factory=dict_row)
+    except Exception:
+        raise HTTPException(status_code=503, detail="Could not connect to API-key database")
+
+
+def init_api_tables():
+    with get_pg_connection() as conn:
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS api_keys (
+                key_hash TEXT PRIMARY KEY,
+                label TEXT NOT NULL DEFAULT 'API key',
+                created_at BIGINT NOT NULL,
+                revoked BOOLEAN NOT NULL DEFAULT FALSE
+            )
+        """)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS rate_limits (
+                bucket_key TEXT PRIMARY KEY,
+                window_start BIGINT NOT NULL,
+                request_count INTEGER NOT NULL
+            )
+        """)
+
+
 @app.on_event("startup")
-def startup_db():
+def startup():
+    init_api_tables()
+    # Warm/download the snapshot if needed.
     conn = get_db()
     conn.close()
 
+
+def hash_api_key(api_key: str) -> str:
+    return hashlib.sha256(api_key.encode("utf-8")).hexdigest()
+
+
+def get_valid_api_key(request: Request) -> Optional[str]:
+    value = request.headers.get("X-API-Key")
+    if not value:
+        auth = request.headers.get("Authorization", "")
+        if auth.lower().startswith("bearer "):
+            value = auth[7:].strip()
+
+    if not value:
+        return None
+
+    key_hash = hash_api_key(value)
+    with get_pg_connection() as conn:
+        row = conn.execute(
+            "SELECT key_hash FROM api_keys WHERE key_hash = %s AND revoked = FALSE",
+            (key_hash,),
+        ).fetchone()
+
+    return key_hash if row else None
+
+
+def client_ip(request: Request) -> str:
+    # Trust only the platform-provided client-IP header on Vercel.
+    # Do not blindly trust arbitrary X-Forwarded-For values.
+    return request.headers.get("x-vercel-forwarded-for") or (
+        request.client.host if request.client else "unknown"
+    )
+
+
+def consume_limit(bucket_key: str, limit: int, window_seconds: int) -> tuple[bool, int]:
+    now = int(time.time())
+    window_start = (now // window_seconds) * window_seconds
+    reset_at = window_start + window_seconds
+
+    with get_pg_connection() as conn:
+        row = conn.execute(
+            "SELECT window_start, request_count FROM rate_limits WHERE bucket_key = %s FOR UPDATE",
+            (bucket_key,),
+        ).fetchone()
+
+        if row is None:
+            conn.execute(
+                """
+                INSERT INTO rate_limits (bucket_key, window_start, request_count)
+                VALUES (%s, %s, 1)
+                ON CONFLICT (bucket_key) DO NOTHING
+                """,
+                (bucket_key, window_start),
+            )
+            row = conn.execute(
+                "SELECT window_start, request_count FROM rate_limits WHERE bucket_key = %s FOR UPDATE",
+                (bucket_key,),
+            ).fetchone()
+
+        if row["window_start"] != window_start:
+            conn.execute(
+                "UPDATE rate_limits SET window_start = %s, request_count = 1 WHERE bucket_key = %s",
+                (window_start, bucket_key),
+            )
+            count = 1
+        else:
+            count = row["request_count"] + 1
+            conn.execute(
+                "UPDATE rate_limits SET request_count = %s WHERE bucket_key = %s",
+                (count, bucket_key),
+            )
+
+    return count <= limit, reset_at
+
+
+def rate_limit_headers(limit: int, reset_at: int) -> dict:
+    return {
+        "X-RateLimit-Limit": str(limit),
+        "X-RateLimit-Reset": str(reset_at),
+    }
+
+
+async def enforce_read_limit(request: Request):
+    key_hash = get_valid_api_key(request)
+
+    if key_hash:
+        # Valid keys receive a higher general read limit.
+        allowed, reset_at = consume_limit(f"read:key:{key_hash}", 120, 60)
+        limit = 120
+        identity = key_hash
+    else:
+        ip_hash = hashlib.sha256(client_ip(request).encode()).hexdigest()
+        allowed, reset_at = consume_limit(f"read:ip:{ip_hash}", ANON_LIMIT, ANON_WINDOW_SECONDS)
+        limit = ANON_LIMIT
+        identity = ip_hash
+
+    if not allowed:
+        raise HTTPException(
+            status_code=429,
+            detail="Rate limit exceeded",
+            headers=rate_limit_headers(limit, reset_at),
+        )
+
+    request.state.api_key_hash = key_hash
+    request.state.limit = limit
+    request.state.reset_at = reset_at
+
+
+async def enforce_bulk_limit(request: Request):
+    key_hash = get_valid_api_key(request)
+    if not key_hash:
+        raise HTTPException(
+            status_code=401,
+            detail="A valid API key is required. Send it in the X-API-Key header.",
+        )
+
+    allowed, reset_at = consume_limit(
+        f"bulk:key:{key_hash}",
+        BULK_LIMIT,
+        BULK_WINDOW_SECONDS,
+    )
+    if not allowed:
+        raise HTTPException(
+            status_code=429,
+            detail="Bulk endpoint limited to one request per hour per API key",
+            headers=rate_limit_headers(BULK_LIMIT, reset_at),
+        )
+
+    request.state.api_key_hash = key_hash
+    request.state.limit = BULK_LIMIT
+    request.state.reset_at = reset_at
+
+
+# ----------------------------
+# Turnstile and API-key signup
+# ----------------------------
+
+@app.get("/keys", response_class=HTMLResponse, include_in_schema=False)
+def key_signup_page():
+    if not TURNSTILE_SITE_KEY:
+        raise HTTPException(status_code=503, detail="Turnstile is not configured")
+
+    return f"""
+    <!doctype html>
+    <html>
+      <head>
+        <meta charset="utf-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <title>Get a BeamNG API key</title>
+        <script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>
+      </head>
+      <body style="font-family: sans-serif; max-width: 600px; margin: 3rem auto; padding: 0 1rem">
+        <h1>Get an API key</h1>
+        <form method="post" action="/keys">
+          <label>
+            Key label (optional):
+            <input name="label" maxlength="80" placeholder="My scraper">
+          </label>
+          <p>
+            <div class="cf-turnstile" data-sitekey="{TURNSTILE_SITE_KEY}"></div>
+          </p>
+          <button type="submit">Create API key</button>
+        </form>
+      </body>
+    </html>
+    """
+
+
+@app.post("/keys", response_class=HTMLResponse, include_in_schema=False)
+async def create_api_key(
+    request: Request,
+    label: str = Form("API key"),
+    cf_turnstile_response: str = Form(..., alias="cf-turnstile-response"),
+):
+    if not TURNSTILE_SECRET_KEY:
+        raise HTTPException(status_code=503, detail="Turnstile is not configured")
+
+    ip = client_ip(request)
+    try:
+        async with httpx.AsyncClient(timeout=10) as client:
+            response = await client.post(
+                "https://challenges.cloudflare.com/turnstile/v0/siteverify",
+                data={
+                    "secret": TURNSTILE_SECRET_KEY,
+                    "response": cf_turnstile_response,
+                    "remoteip": ip,
+                },
+            )
+            result = response.json()
+    except (httpx.HTTPError, ValueError):
+        raise HTTPException(status_code=502, detail="Turnstile verification failed")
+
+    if not result.get("success"):
+        raise HTTPException(status_code=400, detail="CAPTCHA verification failed")
+
+    api_key = "bng_" + secrets.token_urlsafe(32)
+    key_hash = hash_api_key(api_key)
+    clean_label = (label.strip() or "API key")[:80]
+
+    with get_pg_connection() as conn:
+        conn.execute(
+            """
+            INSERT INTO api_keys (key_hash, label, created_at, revoked)
+            VALUES (%s, %s, %s, FALSE)
+            """,
+            (key_hash, clean_label, int(time.time())),
+        )
+
+    return HTMLResponse(
+        f"""<!doctype html>
+        <html><head><meta charset="utf-8"><title>Your API key</title></head>
+        <body style="font-family:sans-serif;max-width:700px;margin:3rem auto;padding:0 1rem">
+          <h1>Your API key</h1>
+          <p>Copy it now. It will not be shown again.</p>
+          <pre style="white-space:pre-wrap;word-break:break-all">{api_key}</pre>
+          <p>Send it with requests using the <code>X-API-Key</code> header.</p>
+        </body></html>"""
+    )
+
+
+# ----------------------------
+# API routes
+# ----------------------------
 
 @app.get("/", summary="API Root & Health Check")
 def read_root():
@@ -67,158 +351,142 @@ def read_root():
         "documentation": "Visit /docs for interactive Swagger UI",
         "available_endpoints": {
             "get_mods": "/mods?page=1&limit=10&category=vehicles",
-            "get_single_mod": "/mods/{mod_id}",
+            "get_all_mods": "/mods/all (API key; 1 request/hour)",
             "search_mods": "/mods/search?q=tow",
             "get_categories": "/categories",
-            "get_stats": "/stats"
-        }
+            "get_stats": "/stats",
+            "get_api_key": "/keys",
+        },
+        "anonymous_rate_limit": "15 requests per minute per IP",
+        "authenticated_read_limit": "120 requests per minute per API key",
     }
 
-
-async def commit_file_to_github(repo_path: str, file_bytes: bytes, commit_msg: str):
-    if not GITHUB_TOKEN or not GITHUB_REPO:
-        raise HTTPException(status_code=500, detail="GitHub credentials not configured")
-
-    url = f"https://api.github.com/repos/{GITHUB_REPO}/contents/{repo_path}"
-    headers = {
-        "Authorization": f"Bearer {GITHUB_TOKEN}",
-        "Accept": "application/vnd.github+json",
-    }
-
-    async with httpx.AsyncClient() as client:
-        sha = None
-        get_res = await client.get(url, headers=headers, params={"ref": GITHUB_BRANCH})
-        if get_res.status_code == 200:
-            sha = get_res.json().get("sha")
-
-        payload = {
-            "message": commit_msg,
-            "content": base64.b64encode(file_bytes).decode("utf-8"),
-            "branch": GITHUB_BRANCH,
-        }
-        if sha:
-            payload["sha"] = sha
-
-        put_res = await client.put(url, headers=headers, json=payload)
-        if put_res.status_code not in (200, 201):
-            raise HTTPException(
-                status_code=502,
-                detail=f"GitHub commit failed: {put_res.text}",
-            )
 
 @app.get("/categories", summary="Get all categories and their mod counts")
-def get_categories():
+async def get_categories(request: Request):
+    await enforce_read_limit(request)
     conn = get_db()
-    cursor = conn.cursor()
-    cursor.execute("SELECT category, COUNT(*) as count FROM mods GROUP BY category ORDER BY count DESC")
-    results = [dict(row) for row in cursor.fetchall()]
-    conn.close()
-    return {"categories": results}
+    try:
+        cursor = conn.cursor()
+        cursor.execute(
+            "SELECT category, COUNT(*) as count FROM mods GROUP BY category ORDER BY count DESC"
+        )
+        results = [dict(row) for row in cursor.fetchall()]
+    finally:
+        conn.close()
+    return JSONResponse(
+        {"categories": results},
+        headers=rate_limit_headers(request.state.limit, request.state.reset_at),
+    )
 
 
 @app.get("/stats", summary="Get global database statistics")
-def get_stats():
+async def get_stats(request: Request):
+    await enforce_read_limit(request)
     conn = get_db()
-    cursor = conn.cursor()
-    cursor.execute("SELECT COUNT(*) as total_mods, SUM(downloads) as total_downloads FROM mods")
-    row = cursor.fetchone()
-    conn.close()
-    
-    return {
-        "total_mods": row["total_mods"] if row["total_mods"] else 0,
-        "total_downloads": row["total_downloads"] if row["total_downloads"] else 0
-    }
-
-
-@app.post("/mods", summary="Upload a new mod with an image and commit to GitHub")
-async def create_mod(
-    title: str = Form(...),
-    author: str = Form(...),
-    category: str = Form(...),
-    mod_url: Optional[str] = Form(None), # Added mod_url as an optional form field
-    image: UploadFile = File(...),
-):
-    image_bytes = await image.read()
-    repo_image_path = f"images/{image.filename}"
-    await commit_file_to_github(
-        repo_path=repo_image_path,
-        file_bytes=image_bytes,
-        commit_msg=f"Add mod image: {image.filename}",
+    try:
+        cursor = conn.cursor()
+        cursor.execute("SELECT COUNT(*) as total_mods, SUM(downloads) as total_downloads FROM mods")
+        row = cursor.fetchone()
+        result = {
+            "total_mods": row["total_mods"] or 0,
+            "total_downloads": row["total_downloads"] or 0,
+        }
+    finally:
+        conn.close()
+    return JSONResponse(
+        result,
+        headers=rate_limit_headers(request.state.limit, request.state.reset_at),
     )
 
-    raw_image_url = f"https://raw.githubusercontent.com/{GITHUB_REPO}/{GITHUB_BRANCH}/{repo_image_path}"
 
+@app.get("/mods/all", summary="Get all mods (API key required; one request/hour)")
+async def get_all_mods(request: Request):
+    await enforce_bulk_limit(request)
     conn = get_db()
-    cursor = conn.cursor()
-    created_at = str(date.today())
-    cursor.execute(
-        "INSERT INTO mods (title, author, category, mod_url, image_url, created_at) VALUES (?, ?, ?, ?, ?, ?)",
-        (title, author, category, mod_url, raw_image_url, created_at),
-    )
-    new_id = cursor.lastrowid
-    conn.commit()
-    conn.close()
+    try:
+        cursor = conn.cursor()
+        cursor.execute("SELECT * FROM mods ORDER BY id")
+        mods = [dict(row) for row in cursor.fetchall()]
+    finally:
+        conn.close()
 
-    with open(TMP_DB_PATH, "rb") as db_file:
-        db_bytes = db_file.read()
-
-    await commit_file_to_github(
-        repo_path="databases/mods.db",
-        file_bytes=db_bytes,
-        commit_msg=f"Update mods.db: added '{title}'",
+    return JSONResponse(
+        {"total": len(mods), "data": mods},
+        headers={
+            "Cache-Control": "private, max-age=21600",
+            **rate_limit_headers(request.state.limit, request.state.reset_at),
+        },
     )
 
-    return {
-        "id": new_id,
-        "title": title,
-        "author": author,
-        "category": category,
-        "mod_url": mod_url,
-        "image_url": raw_image_url,
-        "created_at": created_at,
-    }
 
 @app.get("/mods", summary="Get paginated list of mods")
-def get_mods(
+async def get_mods(
+    request: Request,
     page: int = Query(1, ge=1),
     limit: int = Query(10, ge=1, le=50),
     category: Optional[str] = Query(None),
 ):
+    await enforce_read_limit(request)
     conn = get_db()
-    cursor = conn.cursor()
-    offset = (page - 1) * limit
+    try:
+        cursor = conn.cursor()
+        offset = (page - 1) * limit
 
-    if category:
-        cursor.execute("SELECT * FROM mods WHERE category = ? LIMIT ? OFFSET ?", (category, limit, offset))
-        mods = [dict(row) for row in cursor.fetchall()]
-        cursor.execute("SELECT COUNT(*) FROM mods WHERE category = ?", (category,))
-    else:
-        cursor.execute("SELECT * FROM mods LIMIT ? OFFSET ?", (limit, offset))
-        mods = [dict(row) for row in cursor.fetchall()]
-        cursor.execute("SELECT COUNT(*) FROM mods")
+        if category:
+            cursor.execute(
+                "SELECT * FROM mods WHERE category = ? LIMIT ? OFFSET ?",
+                (category, limit, offset),
+            )
+            mods = [dict(row) for row in cursor.fetchall()]
+            cursor.execute("SELECT COUNT(*) FROM mods WHERE category = ?", (category,))
+        else:
+            cursor.execute("SELECT * FROM mods LIMIT ? OFFSET ?", (limit, offset))
+            mods = [dict(row) for row in cursor.fetchall()]
+            cursor.execute("SELECT COUNT(*) FROM mods")
 
-    total_count = cursor.fetchone()[0]
-    conn.close()
-    return {"page": page, "limit": limit, "total": total_count, "data": mods}
+        total_count = cursor.fetchone()[0]
+    finally:
+        conn.close()
+
+    return JSONResponse(
+        {"page": page, "limit": limit, "total": total_count, "data": mods},
+        headers=rate_limit_headers(request.state.limit, request.state.reset_at),
+    )
+
 
 @app.get("/mods/search", summary="Search mods by title")
-def search_mods(q: str = Query(..., min_length=1)):
+async def search_mods(request: Request, q: str = Query(..., min_length=1)):
+    await enforce_read_limit(request)
     conn = get_db()
-    cursor = conn.cursor()
-    cursor.execute("SELECT * FROM mods WHERE title LIKE ?", (f"%{q}%",))
-    mods = [dict(row) for row in cursor.fetchall()]
-    conn.close()
-    return {"query": q, "results_count": len(mods), "data": mods}
+    try:
+        cursor = conn.cursor()
+        cursor.execute("SELECT * FROM mods WHERE title LIKE ?", (f"%{q}%",))
+        mods = [dict(row) for row in cursor.fetchall()]
+    finally:
+        conn.close()
+
+    return JSONResponse(
+        {"query": q, "results_count": len(mods), "data": mods},
+        headers=rate_limit_headers(request.state.limit, request.state.reset_at),
+    )
+
 
 @app.get("/mods/{mod_id}", summary="Get a single mod by ID")
-def get_mod(mod_id: int):
+async def get_mod(request: Request, mod_id: int):
+    await enforce_read_limit(request)
     conn = get_db()
-    cursor = conn.cursor()
-    cursor.execute("SELECT * FROM mods WHERE id = ?", (mod_id,))
-    row = cursor.fetchone()
-    conn.close()
-    
+    try:
+        cursor = conn.cursor()
+        cursor.execute("SELECT * FROM mods WHERE id = ?", (mod_id,))
+        row = cursor.fetchone()
+    finally:
+        conn.close()
+
     if not row:
         raise HTTPException(status_code=404, detail="Mod not found")
-    
-    return dict(row)
+
+    return JSONResponse(
+        dict(row),
+        headers=rate_limit_headers(request.state.limit, request.state.reset_at),
+    )
