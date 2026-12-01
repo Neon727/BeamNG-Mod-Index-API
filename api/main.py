@@ -1,6 +1,7 @@
 import base64
 import hashlib
 import hmac
+import json
 import os
 import secrets
 import sqlite3
@@ -12,7 +13,7 @@ import httpx
 import psycopg
 from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile, Depends
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from psycopg.rows import dict_row
 from dotenv import load_dotenv
@@ -20,6 +21,15 @@ from dotenv import load_dotenv
 load_dotenv()
 
 app = FastAPI(title="BeamNG Mod API")
+
+
+def pretty_json_response(content, headers=None):
+    return Response(
+        content=json.dumps(content, indent=2, ensure_ascii=False),
+        media_type="application/json",
+        headers=headers,
+    )
+
 
 # Enable CORS for public access
 app.add_middleware(
@@ -468,7 +478,7 @@ async def get_categories(request: Request):
         results = [dict(row) for row in cursor.fetchall()]
     finally:
         conn.close()
-    return JSONResponse(
+    return pretty_json_response(
         {"categories": results},
         headers=rate_limit_headers(request.state.limit, request.state.reset_at),
     )
@@ -488,7 +498,7 @@ async def get_stats(request: Request):
         }
     finally:
         conn.close()
-    return JSONResponse(
+    return pretty_json_response(
         result,
         headers=rate_limit_headers(request.state.limit, request.state.reset_at),
     )
@@ -505,7 +515,7 @@ async def get_all_mods(request: Request):
     finally:
         conn.close()
 
-    return JSONResponse(
+    return pretty_json_response(
         {"total": len(mods), "data": mods},
         headers={
             "Cache-Control": "private, max-age=21600",
@@ -569,7 +579,7 @@ async def get_mods(
     finally:
         conn.close()
 
-    return JSONResponse(
+    return pretty_json_response(
         {"page": page, "limit": limit, "total": total_count, "data": mods},
         headers=rate_limit_headers(request.state.limit, request.state.reset_at),
     )
@@ -586,7 +596,7 @@ async def search_mods(request: Request, q: str = Query(..., min_length=1)):
     finally:
         conn.close()
 
-    return JSONResponse(
+    return pretty_json_response(
         {"query": q, "results_count": len(mods), "data": mods},
         headers=rate_limit_headers(request.state.limit, request.state.reset_at),
     )
@@ -606,7 +616,7 @@ async def get_mod(request: Request, mod_id: int):
     if not row:
         raise HTTPException(status_code=404, detail="Mod not found")
 
-    return JSONResponse(
+    return pretty_json_response(
         dict(row),
         headers=rate_limit_headers(request.state.limit, request.state.reset_at),
     )
