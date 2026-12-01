@@ -11,6 +11,7 @@ from typing import Optional
 import httpx
 import psycopg
 from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse
 from psycopg.rows import dict_row
 from dotenv import load_dotenv
