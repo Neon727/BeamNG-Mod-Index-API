@@ -24,7 +24,7 @@ The API is live at: `https://beamng-api.neondoesstuff.com`
     *   Query Params: `q` (required).
 *   **`GET /categories`**: Get a list of all categories and their total mod counts.
 *   **`GET /stats`**: Get global statistics (total mods, total downloads).
-*   **`POST /mods`**: Manually upload a new mod with an image (requires GitHub token env vars).
+*   **`GET /mods/all`**: Get all mods in the entire database in one response 
 
 ## 🚀 Local Development
 
