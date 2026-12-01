@@ -520,7 +520,7 @@ async def get_mods(
     page: int = Query(1, ge=1),
     limit: int = Query(10, ge=1, le=50),
     category: Optional[str] = Query(None),
-    sort: str = Query("newest", description="Sort by: newest, oldest, downloads, title"),
+    sort: str = Query("newest", description="Sort by: newest, oldest, downloads, title, author"),
 ):
     await enforce_read_limit(request)
     
@@ -529,7 +529,8 @@ async def get_mods(
         "newest": "id DESC",          # Higher BeamNG IDs = newer mods
         "oldest": "id ASC",
         "downloads": "downloads DESC",
-        "title": "title ASC"
+        "title": "title ASC",
+        "author": "author ASC"
     }
     order_by = sort_options.get(sort, "id DESC")
 
