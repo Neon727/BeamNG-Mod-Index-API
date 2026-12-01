@@ -10,9 +10,10 @@ from typing import Optional
 
 import httpx
 import psycopg
-from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile, Depends
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from psycopg.rows import dict_row
 from dotenv import load_dotenv
 
@@ -23,10 +24,10 @@ app = FastAPI(title="BeamNG Mod API")
 # Enable CORS for public access
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],  # Allows requests from any origin (ideal for public APIs)
+    allow_origins=["*"],  
     allow_credentials=True,
-    allow_methods=["*"],  # Allows all methods (GET, POST, etc.)
-    allow_headers=["*"],  # Allows all headers
+    allow_methods=["*"],  
+    allow_headers=["*"],  
 )
 
 TMP_DB_PATH = "/tmp/mods.db"
@@ -38,6 +39,9 @@ GITHUB_BRANCH = os.getenv("GITHUB_BRANCH", "main")
 DATABASE_URL = os.getenv("DATABASE_URL")
 TURNSTILE_SITE_KEY = os.getenv("TURNSTILE_SITE_KEY")
 TURNSTILE_SECRET_KEY = os.getenv("TURNSTILE_SECRET_KEY")
+
+# Admin secret for the dev dashboard
+ADMIN_SECRET = os.getenv("ADMIN_SECRET", "supersecretpassword") 
 
 ANON_LIMIT = 15
 ANON_WINDOW_SECONDS = 60
@@ -69,7 +73,6 @@ def get_db():
             with open(TMP_DB_PATH, "wb") as f:
                 f.write(res.content)
         else:
-            # Useful for first-time/local startup. Normally scraper commits this file.
             conn = sqlite3.connect(TMP_DB_PATH)
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS mods (
@@ -126,7 +129,6 @@ def init_api_tables():
 @app.on_event("startup")
 def startup():
     init_api_tables()
-    # Warm/download the snapshot if needed.
     conn = get_db()
     conn.close()
 
@@ -156,8 +158,6 @@ def get_valid_api_key(request: Request) -> Optional[str]:
 
 
 def client_ip(request: Request) -> str:
-    # Trust only the platform-provided client-IP header on Vercel.
-    # Do not blindly trust arbitrary X-Forwarded-For values.
     return request.headers.get("x-vercel-forwarded-for") or (
         request.client.host if request.client else "unknown"
     )
@@ -215,7 +215,6 @@ async def enforce_read_limit(request: Request):
     key_hash = get_valid_api_key(request)
 
     if key_hash:
-        # Valid keys receive a higher general read limit.
         allowed, reset_at = consume_limit(f"read:key:{key_hash}", 120, 60)
         limit = 120
         identity = key_hash
@@ -260,6 +259,93 @@ async def enforce_bulk_limit(request: Request):
     request.state.api_key_hash = key_hash
     request.state.limit = BULK_LIMIT
     request.state.reset_at = reset_at
+
+
+# ----------------------------
+# Secure Developer Dashboard (HTTP Basic Auth)
+# ----------------------------
+
+security = HTTPBasic()
+
+def verify_admin(credentials: HTTPBasicCredentials = Depends(security)):
+    # Use secrets.compare_digest to prevent timing attacks
+    correct_password = secrets.compare_digest(credentials.password, ADMIN_SECRET)
+    if not correct_password:
+        raise HTTPException(
+            status_code=401,
+            detail="Incorrect password",
+            headers={"WWW-Authenticate": "Basic"},
+        )
+    return credentials.username
+
+
+@app.get("/dev", response_class=HTMLResponse, include_in_schema=False)
+def dev_dashboard(username: str = Depends(verify_admin)):
+    with get_pg_connection() as conn:
+        keys = conn.execute("SELECT * FROM api_keys ORDER BY created_at DESC").fetchall()
+        limits = conn.execute("SELECT * FROM rate_limits").fetchall()
+        
+    limit_map = {row["bucket_key"]: row["request_count"] for row in limits}
+
+    html = """
+    <html><head><title>API Dashboard</title>
+    <style>
+        body { font-family: system-ui, -apple-system, sans-serif; background: #121212; color: #e0e0e0; padding: 2rem; }
+        table { width: 100%; border-collapse: collapse; margin-top: 20px; background: #1e1e1e; border-radius: 8px; overflow: hidden; }
+        th, td { padding: 12px 16px; text-align: left; border-bottom: 1px solid #333; }
+        th { background: #252525; font-weight: 600; color: #a0a0a0; }
+        tr:hover { background: #2a2a2a; }
+        .active { color: #4caf50; font-weight: bold; }
+        .revoked { color: #f44336; font-weight: bold; text-decoration: line-through; }
+        .btn { background: #d32f2f; color: white; border: none; padding: 6px 12px; cursor: pointer; border-radius: 4px; font-weight: bold; }
+        .btn:hover { background: #b71c1c; }
+        .btn-disabled { background: #333; color: #666; cursor: not-allowed; }
+    </style></head><body>
+    <h1>🛠️ Developer Dashboard</h1>
+    <p>Live database view. API keys are securely hashed.</p>
+    <table>
+        <tr><th>Label</th><th>Key Hash (Short)</th><th>Created</th><th>Current Limit Usage</th><th>Status</th><th>Action</th></tr>
+    """
+
+    if not keys:
+        html += "<tr><td colspan='6'>No API keys created yet.</td></tr>"
+
+    for k in keys:
+        key_hash = k["key_hash"]
+        short_hash = key_hash[:8] + "..." + key_hash[-4:]
+        created_str = time.strftime('%Y-%m-%d %H:%M', time.localtime(k["created_at"]))
+        
+        is_revoked = k["revoked"]
+        status = "<span class='revoked'>Revoked</span>" if is_revoked else "<span class='active'>Active</span>"
+        
+        read_usage = limit_map.get(f"read:key:{key_hash}", 0)
+        bulk_usage = limit_map.get(f"bulk:key:{key_hash}", 0)
+        
+        usage_str = f"Read: {read_usage}/120<br>Bulk: {bulk_usage}/1" if not is_revoked else "-"
+        
+        if is_revoked:
+            action = "<button class='btn btn-disabled' disabled>Revoked</button>"
+        else:
+            action = f"""
+            <form action="/dev/revoke" method="post" style="margin:0;">
+                <input type="hidden" name="key_hash" value="{key_hash}">
+                <button type="submit" class="btn">Revoke</button>
+            </form>
+            """
+            
+        html += f"<tr><td>{k['label']}</td><td><code>{short_hash}</code></td><td>{created_str}</td><td>{usage_str}</td><td>{status}</td><td>{action}</td></tr>"
+
+    html += "</table></body></html>"
+    return html
+
+
+@app.post("/dev/revoke", include_in_schema=False)
+def revoke_key(key_hash: str = Form(...), username: str = Depends(verify_admin)):
+    with get_pg_connection() as conn:
+        conn.execute("UPDATE api_keys SET revoked = TRUE WHERE key_hash = %s", (key_hash,))
+        
+    # Redirect back to the dashboard
+    return RedirectResponse(url="/dev", status_code=303)
 
 
 # ----------------------------
@@ -343,7 +429,7 @@ async def create_api_key(
         <body style="font-family:sans-serif;max-width:700px;margin:3rem auto;padding:0 1rem">
           <h1>Your API key</h1>
           <p>Copy it now. It will not be shown again.</p>
-          <pre style="white-space:pre-wrap;word-break:break-all">{api_key}</pre>
+          <pre style="white-space:pre-wrap;word-break:break-all;background:#f4f4f4;padding:1rem;">{api_key}</pre>
           <p>Send it with requests using the <code>X-API-Key</code> header.</p>
         </body></html>"""
     )
