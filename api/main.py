@@ -106,21 +106,6 @@ async def commit_file_to_github(repo_path: str, file_bytes: bytes, commit_msg: s
                 detail=f"GitHub commit failed: {put_res.text}",
             )
 
-
-@app.get("/mods/{mod_id}", summary="Get a single mod by ID")
-def get_mod(mod_id: int):
-    conn = get_db()
-    cursor = conn.cursor()
-    cursor.execute("SELECT * FROM mods WHERE id = ?", (mod_id,))
-    row = cursor.fetchone()
-    conn.close()
-    
-    if not row:
-        raise HTTPException(status_code=404, detail="Mod not found")
-    
-    return dict(row)
-
-
 @app.get("/categories", summary="Get all categories and their mod counts")
 def get_categories():
     conn = get_db()
@@ -218,11 +203,15 @@ def get_mods(
     return {"page": page, "limit": limit, "total": total_count, "data": mods}
 
 
-@app.get("/mods/search", summary="Search mods by title")
-def search_mods(q: str = Query(..., min_length=1)):
+@app.get("/mods/{mod_id}", summary="Get a single mod by ID")
+def get_mod(mod_id: int):
     conn = get_db()
     cursor = conn.cursor()
-    cursor.execute("SELECT * FROM mods WHERE title LIKE ?", (f"%{q}%",))
-    mods = [dict(row) for row in cursor.fetchall()]
+    cursor.execute("SELECT * FROM mods WHERE id = ?", (mod_id,))
+    row = cursor.fetchone()
     conn.close()
-    return {"query": q, "results_count": len(mods), "data": mods}
+    
+    if not row:
+        raise HTTPException(status_code=404, detail="Mod not found")
+    
+    return dict(row)
