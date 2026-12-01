@@ -178,10 +178,10 @@ def run_scraper():
                         continue  # Skip if no ID found in URL
                     resource_id = int(id_match.group(1))
 
-                    if mod_link.startswith("/"):
-                        mod_url = f"https://www.beamng.com{mod_link}"
-                    else:
+                    if mod_link.startswith("http"):
                         mod_url = mod_link
+                    else:
+                        mod_url = f"https://www.beamng.com/{mod_link.lstrip('/')}"
 
                     author_tag = (
                         item.select_one(".resourceDetails .username")
