@@ -59,10 +59,11 @@ def run_scraper():
     conn = sqlite3.connect(REPO_DB_PATH)
     cursor = conn.cursor()
 
+    # UPDATED SCHEMA: id is now the BeamNG Resource ID (No AUTOINCREMENT)
     cursor.execute(
         """
         CREATE TABLE IF NOT EXISTS mods (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            id INTEGER PRIMARY KEY,
             title TEXT NOT NULL,
             author TEXT NOT NULL,
             category TEXT NOT NULL,
@@ -125,9 +126,6 @@ def run_scraper():
                     f"final URL is {response.url} (page {final_page})"
                 )
 
-                # An out-of-range page may redirect to the last valid page.
-                # If that page is earlier than the one requested, loop back
-                # to page 1 for this category.
                 if final_page < current_page:
                     print(
                         f"[{category_name}] Redirected from page {current_page} "
@@ -173,6 +171,12 @@ def run_scraper():
                     title = title_link.get_text(strip=True)
                     mod_link = title_link.get("href", "")
 
+                    # --- Extract BeamNG Resource ID ---
+                    id_match = re.search(r"\.(\d+)", mod_link)
+                    if not id_match:
+                        continue  # Skip if no ID found in URL
+                    resource_id = int(id_match.group(1))
+
                     if mod_link.startswith("/"):
                         mod_url = f"https://www.beamng.com{mod_link}"
                     else:
@@ -213,65 +217,51 @@ def run_scraper():
                                     f"{img_src.lstrip('/')}"
                                 )
 
+                    # Use the extracted resource_id for the fallback image URL
                     if not image_url:
-                        id_match = re.search(r"\.(\d+)", mod_link)
-                        if id_match:
-                            resource_id = id_match.group(1)
-                            folder = str(int(resource_id) // 1000)
-                            image_url = (
-                                "https://www.beamng.com/data/resource_icons/"
-                                f"{folder}/{resource_id}.jpg"
-                            )
+                        folder = str(resource_id // 1000)
+                        image_url = (
+                            "https://www.beamng.com/data/resource_icons/"
+                            f"{folder}/{resource_id}.jpg"
+                        )
+
+                    # --- Database Logic: UPSERT using BeamNG ID ---
+                    # Check if it exists for accurate "new" vs "updated" counting
+                    cursor.execute("SELECT id FROM mods WHERE id = ?", (resource_id,))
+                    exists = cursor.fetchone()
 
                     cursor.execute(
                         """
-                        SELECT id, downloads, image_url, mod_url
-                        FROM mods
-                        WHERE title = ?
-                        """,
-                        (title,),
-                    )
-                    existing = cursor.fetchone()
-
-                    if existing is None:
-                        cursor.execute(
-                            """
-                            INSERT INTO mods (
-                                title, author, category, mod_url,
-                                image_url, downloads, indexed_at
-                            )
-                            VALUES (?, ?, ?, ?, ?, ?, ?)
-                            """,
-                            (
-                                title,
-                                author,
-                                category_name,
-                                mod_url,
-                                image_url,
-                                downloads,
-                                str(date.today()),
-                            ),
+                        INSERT INTO mods (
+                            id, title, author, category, mod_url,
+                            image_url, downloads, indexed_at
                         )
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                        ON CONFLICT(id) DO UPDATE SET
+                            title = excluded.title,
+                            author = excluded.author,
+                            downloads = excluded.downloads,
+                            image_url = excluded.image_url,
+                            mod_url = excluded.mod_url
+                        """,
+                        (
+                            resource_id,
+                            title,
+                            author,
+                            category_name,
+                            mod_url,
+                            image_url,
+                            downloads,
+                            str(date.today()),
+                        ),
+                    )
+
+                    if exists:
+                        page_updated += 1
+                        category_updated += 1
+                    else:
                         page_new += 1
                         category_added += 1
-                    else:
-                        existing_id, old_downloads, old_image, old_url = existing
-
-                        if (
-                            downloads != old_downloads
-                            or image_url != old_image
-                            or mod_url != old_url
-                        ):
-                            cursor.execute(
-                                """
-                                UPDATE mods
-                                SET downloads = ?, image_url = ?, mod_url = ?
-                                WHERE id = ?
-                                """,
-                                (downloads, image_url, mod_url, existing_id),
-                            )
-                            page_updated += 1
-                            category_updated += 1
 
                 conn.commit()
                 print(
