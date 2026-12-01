@@ -444,7 +444,7 @@ def read_root():
         "status": "online",
         "documentation": "Visit /docs for interactive Swagger UI",
         "available_endpoints": {
-            "get_mods": "/mods?page=1&limit=10&category=vehicles&sort=downloads",
+            "get_mods": "/mods?page=1&limit=10&category=vehicles&sort=downloads&author=biggbobby",
             "get_all_mods": "/mods/all (API key; 1 request/hour)",
             "search_mods": "/mods/search?q=tow",
             "get_categories": "/categories",
@@ -519,7 +519,8 @@ async def get_mods(
     request: Request,
     page: int = Query(1, ge=1),
     limit: int = Query(10, ge=1, le=50),
-    category: Optional[str] = Query(None),
+    category: Optional[str] = Query(None, description="Filter by exact category name"),
+    author: Optional[str] = Query(None, description="Filter by author name (partial match)"),
     sort: str = Query("newest", description="Sort by: newest, oldest, downloads, title, author"),
 ):
     await enforce_read_limit(request)
@@ -539,22 +540,32 @@ async def get_mods(
         cursor = conn.cursor()
         offset = (page - 1) * limit
 
-        if category:
-            cursor.execute(
-                f"SELECT * FROM mods WHERE category = ? ORDER BY {order_by} LIMIT ? OFFSET ?",
-                (category, limit, offset),
-            )
-            mods = [dict(row) for row in cursor.fetchall()]
-            cursor.execute("SELECT COUNT(*) FROM mods WHERE category = ?", (category,))
-        else:
-            cursor.execute(
-                f"SELECT * FROM mods ORDER BY {order_by} LIMIT ? OFFSET ?",
-                (limit, offset)
-            )
-            mods = [dict(row) for row in cursor.fetchall()]
-            cursor.execute("SELECT COUNT(*) FROM mods")
+        # Dynamically build the WHERE clause based on provided filters
+        conditions = []
+        params = []
 
+        if category:
+            conditions.append("category = ?")
+            params.append(category)
+            
+        if author:
+            conditions.append("author LIKE ?")
+            params.append(f"%{author}%")
+
+        where_clause = ""
+        if conditions:
+            where_clause = " WHERE " + " AND ".join(conditions)
+
+        # 1. Get the total count matching the filters
+        count_query = f"SELECT COUNT(*) FROM mods{where_clause}"
+        cursor.execute(count_query, params)
         total_count = cursor.fetchone()[0]
+
+        # 2. Get the actual paginated data
+        data_query = f"SELECT * FROM mods{where_clause} ORDER BY {order_by} LIMIT ? OFFSET ?"
+        cursor.execute(data_query, params + [limit, offset])
+        mods = [dict(row) for row in cursor.fetchall()]
+
     finally:
         conn.close()
 
