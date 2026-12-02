@@ -610,13 +610,34 @@ async def get_mod(request: Request, mod_id: int):
         cursor = conn.cursor()
         cursor.execute("SELECT * FROM mods WHERE id = ?", (mod_id,))
         row = cursor.fetchone()
+
+        if not row:
+            raise HTTPException(status_code=404, detail="Mod not found")
+
+        result = dict(row)
+
+        cursor.execute("SELECT * FROM mod_details WHERE id = ?", (mod_id,))
+        detail_row = cursor.fetchone()
+
+        if detail_row:
+            detail = dict(detail_row)
+
+            # Parse JSON columns into lists before returning them.
+            for key in ("screenshots_json", "videos_json", "tags_json"):
+                raw = detail.pop(key, None)
+                try:
+                    detail[key.replace("_json", "")] = json.loads(raw) if raw else []
+                except json.JSONDecodeError:
+                    detail[key.replace("_json", "")] = []
+
+            result["details"] = detail
+        else:
+            result["details"] = None
+
     finally:
         conn.close()
 
-    if not row:
-        raise HTTPException(status_code=404, detail="Mod not found")
-
     return pretty_json_response(
-        dict(row),
+        result,
         headers=rate_limit_headers(request.state.limit, request.state.reset_at),
     )
