@@ -612,206 +612,258 @@ def mod_carousel():
         <title>BeamNG Top Mods</title>
         <style>
             body {
-                background-color: #121212;
+                background: radial-gradient(circle at center, #1e1e1e 0%, #0a0a0a 100%);
                 color: #ffffff;
-                font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+                font-family: 'Inter', 'Segoe UI', Tahoma, sans-serif;
                 display: flex;
                 flex-direction: column;
                 align-items: center;
                 justify-content: center;
                 min-height: 100vh;
                 margin: 0;
-            }
-            .carousel-container {
-                width: 380px;
-                background: #1e1e1e;
-                border-radius: 12px;
-                box-shadow: 0 10px 30px rgba(0,0,0,0.5);
                 overflow: hidden;
-                transition: transform 0.3s ease;
-                margin-top: 20px;
             }
-            .carousel-container:hover {
-                transform: translateY(-5px);
+            .carousel-card {
+                width: 420px;
+                background: rgba(30, 30, 30, 0.85);
+                backdrop-filter: blur(10px);
+                border: 1px solid rgba(255, 255, 255, 0.1);
+                border-radius: 16px;
+                box-shadow: 0 20px 50px rgba(0,0,0,0.7);
+                overflow: hidden;
+                transition: transform 0.4s ease;
+            }
+            .image-container {
+                position: relative;
+                width: 100%;
+                height: 240px;
+                background: #111;
+                overflow: hidden;
             }
             .mod-image {
                 width: 100%;
-                height: 220px;
+                height: 100%;
                 object-fit: cover;
-                background: #2a2a2a;
+                opacity: 0;
+                transform: scale(1.05);
+                transition: opacity 0.6s ease, transform 0.6s ease, filter 0.6s ease;
+            }
+            /* While loading, we show the blurry thumbnail */
+            .mod-image.loading {
+                opacity: 0.6;
+                filter: blur(8px);
+                transform: scale(1.1);
+            }
+            /* When high-res loads, it snaps into focus */
+            .mod-image.loaded {
+                opacity: 1;
+                filter: blur(0px);
+                transform: scale(1);
             }
             .mod-info {
-                padding: 20px;
+                padding: 24px;
             }
             .mod-title {
-                font-size: 1.3rem;
-                font-weight: bold;
-                margin: 0 0 5px 0;
+                font-size: 1.4rem;
+                font-weight: 800;
+                margin: 0 0 4px 0;
+                letter-spacing: -0.5px;
                 white-space: nowrap;
                 overflow: hidden;
                 text-overflow: ellipsis;
             }
             .mod-author {
-                color: #a0a0a0;
+                color: #9e9e9e;
                 font-size: 0.95rem;
-                margin-bottom: 15px;
+                margin-bottom: 16px;
             }
             .mod-stats {
                 display: flex;
                 justify-content: space-between;
                 align-items: center;
                 font-size: 0.9rem;
-                color: #4caf50;
-                font-weight: bold;
-                margin-bottom: 10px;
+                font-weight: 700;
+                margin-bottom: 16px;
             }
+            .category-badge {
+                background: rgba(76, 175, 80, 0.15);
+                color: #4caf50;
+                padding: 4px 10px;
+                border-radius: 20px;
+                text-transform: uppercase;
+                font-size: 0.75rem;
+                letter-spacing: 0.5px;
+            }
+            .downloads-text { color: #4caf50; }
             .mod-details {
-                background: #252525;
-                padding: 12px;
-                border-radius: 8px;
+                background: rgba(0, 0, 0, 0.3);
+                border: 1px solid rgba(255, 255, 255, 0.05);
+                padding: 14px;
+                border-radius: 10px;
                 font-size: 0.85rem;
                 color: #ccc;
-                margin-bottom: 15px;
-                line-height: 1.5;
+                margin-bottom: 20px;
+                line-height: 1.6;
+                display: flex;
+                flex-direction: column;
+                gap: 6px;
             }
             .mod-link {
                 display: block;
                 text-align: center;
-                background: #d32f2f;
+                background: #e53935;
                 color: white;
                 text-decoration: none;
-                padding: 12px;
-                border-radius: 6px;
-                font-weight: bold;
-                transition: background 0.2s;
-            }
-            .mod-link:hover { background: #b71c1c; }
-            .controls {
-                display: flex;
-                gap: 20px;
-                margin-top: 25px;
-            }
-            button {
-                background: #333;
-                color: white;
-                border: none;
-                padding: 10px 25px;
-                border-radius: 6px;
-                cursor: pointer;
+                padding: 14px;
+                border-radius: 8px;
+                font-weight: 700;
                 font-size: 1rem;
-                transition: background 0.2s;
+                transition: background 0.2s, transform 0.2s;
             }
-            button:hover { background: #555; }
-            button:disabled { background: #1e1e1e; color: #555; cursor: not-allowed; }
+            .mod-link:hover { background: #d32f2f; transform: scale(1.02); }
+            .loading-text { font-size: 0.85rem; color: #888; text-align: center; font-style: italic; }
         </style>
     </head>
     <body>
 
-        <h1 id="header">Loading Top Mods...</h1>
-        
-        <div class="carousel-container" id="carousel" style="display: none;">
-            <!-- The JS inserts the API's image_url here. The onerror is just a fallback. -->
-            <img id="mod-image" class="mod-image" src="" alt="Mod Image" onerror="this.src='https://www.beamng.com/styles/uix/xenresource/resource_icon.png'">
+        <div class="carousel-card" id="carousel" style="display: none;">
+            <div class="image-container">
+                <img id="mod-image" class="mod-image" src="" alt="Mod Image" onerror="this.src='https://www.beamng.com/styles/uix/xenresource/resource_icon.png'">
+            </div>
             <div class="mod-info">
-                <div class="mod-title" id="mod-title">Title</div>
+                <h2 class="mod-title" id="mod-title">Title</h2>
                 <div class="mod-author" id="mod-author">by Author</div>
+                
                 <div class="mod-stats">
-                    <span id="mod-category">Category</span>
-                    <span id="mod-downloads">0 Downloads</span>
+                    <span class="category-badge" id="mod-category">Category</span>
+                    <span class="downloads-text" id="mod-downloads">0 Downloads</span>
                 </div>
                 
-                <!-- NEW: This will fetch from /mods/{id} to show off your details table -->
                 <div class="mod-details" id="mod-details">
-                    Loading extra details...
+                    <div class="loading-text">⏳ Loading extra details...</div>
                 </div>
 
-                <a href="#" id="mod-link" class="mod-link" target="_blank">View on BeamNG</a>
+                <a href="#" id="mod-link" class="mod-link" target="_blank">Download on BeamNG</a>
             </div>
-        </div>
-
-        <div class="controls" id="controls" style="display: none;">
-            <button id="prev-btn" onclick="changeMod(-1)">← Prev</button>
-            <button id="next-btn" onclick="changeMod(1)">Next →</button>
         </div>
 
         <script>
             let mods = [];
             let currentIndex = 0;
+            let autoPlayTimer;
+            let isHovered = false;
 
             async function fetchMods() {
                 try {
-                    // Fetch top 50 most downloaded mods from your API
-                    const response = await fetch('/mods?limit=50&sort=downloads');
+                    const response = await fetch('/mods?limit=20&sort=downloads');
                     const data = await response.json();
                     mods = data.data;
                     
                     if (mods.length > 0) {
-                        document.getElementById('header').innerText = "Top Downloaded Mods";
                         document.getElementById('carousel').style.display = 'block';
-                        document.getElementById('controls').style.display = 'flex';
                         updateCarousel();
+                        startAutoPlay();
                     }
                 } catch (error) {
-                    document.getElementById('header').innerText = "Error loading API.";
+                    console.error("Failed to fetch mods", error);
                 }
             }
 
             async function updateCarousel() {
                 const mod = mods[currentIndex];
+                const imgEl = document.getElementById('mod-image');
+                const detailsDiv = document.getElementById('mod-details');
                 
-                // Base info from /mods
-                document.getElementById('mod-image').src = mod.image_url;
+                // 1. Show the low-res thumbnail immediately, but blur it
+                imgEl.className = 'mod-image loading';
+                imgEl.src = mod.image_url; 
+
+                // Fill text immediately
                 document.getElementById('mod-title').innerText = mod.title;
                 document.getElementById('mod-author').innerText = "by " + mod.author;
-                document.getElementById('mod-category').innerText = mod.category.toUpperCase();
+                document.getElementById('mod-category').innerText = mod.category;
                 document.getElementById('mod-downloads').innerText = mod.downloads.toLocaleString() + " Downloads";
                 document.getElementById('mod-link').href = mod.mod_url;
-
-                // Disable buttons if at ends
-                document.getElementById('prev-btn').disabled = (currentIndex === 0);
-                document.getElementById('next-btn').disabled = (currentIndex === mods.length - 1);
-
-                // Fetch the heavy details from /mods/{id}
-                const detailsDiv = document.getElementById('mod-details');
-                detailsDiv.innerHTML = "⏳ Fetching details...";
                 
+                detailsDiv.innerHTML = '<div class="loading-text">⏳ Loading extra details...</div>';
+
+                // 2. Fetch the details to get high-res screenshots
                 try {
                     const res = await fetch(`/mods/${mod.id}`);
                     const fullMod = await res.json();
                     
+                    // 3. Swap to high-res screenshot if available
+                    if (fullMod.details && fullMod.details.screenshots && fullMod.details.screenshots.length > 0) {
+                        // Grab a random high-res screenshot
+                        const randomScreenshot = fullMod.details.screenshots[Math.floor(Math.random() * fullMod.details.screenshots.length)];
+                        
+                        // Preload the high-res image in the background
+                        const hiResImage = new Image();
+                        hiResImage.src = randomScreenshot;
+                        hiResImage.onload = () => {
+                            // Once it's downloaded, swap the src and remove the blur
+                            imgEl.src = randomScreenshot;
+                            imgEl.className = 'mod-image loaded';
+                        };
+                    } else {
+                        // If no screenshots, just unblur the thumbnail
+                        imgEl.className = 'mod-image loaded';
+                    }
+
+                    // 4. Populate the details text
                     if (fullMod.details) {
                         const d = fullMod.details;
-                        const rating = d.rating_average ? `⭐ ${d.rating_average} (${d.rating_count} votes)` : "⭐ Unrated";
-                        const subs = d.subscriptions ? `👥 ${d.subscriptions.toLocaleString()} Subs` : "👥 0 Subs";
+                        const rating = d.rating_average ? `⭐ <b>${d.rating_average}</b> (${d.rating_count} votes)` : "⭐ Unrated";
+                        const subs = d.subscriptions ? `👥 <b>${d.subscriptions.toLocaleString()}</b> Subs` : "👥 0 Subs";
                         const version = d.current_version_name ? `📦 v${d.current_version_name}` : "";
                         
                         detailsDiv.innerHTML = `
-                            <div style="display:flex; justify-content:space-between; margin-bottom:8px;">
+                            <div style="display:flex; justify-content:space-between;">
                                 <span>${rating}</span>
                                 <span>${subs}</span>
                             </div>
-                            <div>${version} • Released: ${d.first_release_date || 'Unknown'}</div>
+                            <div style="color:#888; font-size:0.8rem; margin-top:4px;">
+                                ${version} ${d.first_release_date ? `• Released: ${d.first_release_date.split('T')[0]}` : ''}
+                            </div>
                         `;
                     } else {
-                        detailsDiv.innerHTML = "No extra details stored yet.";
+                        detailsDiv.innerHTML = '<div class="loading-text">No extra details indexed yet.</div>';
                     }
                 } catch (e) {
-                    detailsDiv.innerHTML = "Failed to load details.";
+                    detailsDiv.innerHTML = '<div class="loading-text">Failed to load details.</div>';
+                    imgEl.className = 'mod-image loaded';
                 }
             }
 
             function changeMod(direction) {
                 currentIndex += direction;
-                updateCarousel();
+                if (currentIndex >= mods.length) currentIndex = 0;
+                if (currentIndex < 0) currentIndex = mods.length - 1;
+                
+                // Fade out current image
+                const imgEl = document.getElementById('mod-image');
+                imgEl.className = 'mod-image'; 
+                
+                setTimeout(() => {
+                    updateCarousel();
+                }, 400); // Wait for fade out before loading next
             }
 
-            // Load the data when the page opens
+            function startAutoPlay() {
+                autoPlayTimer = setInterval(() => {
+                    if (!isHovered) changeMod(1);
+                }, 6000); 
+            }
+
+            const card = document.getElementById('carousel');
+            card.addEventListener('mouseenter', () => isHovered = true);
+            card.addEventListener('mouseleave', () => isHovered = false);
+
             fetchMods();
         </script>
     </body>
     </html>
     """
-
 @app.get("/mods/{mod_id}", summary="Get a single mod by ID")
 async def get_mod(request: Request, mod_id: int):
     await enforce_read_limit(request)
