@@ -1,10 +1,9 @@
-import json
 import os
 import re
 import sqlite3
 import time
-from datetime import datetime, timezone
-from urllib.parse import urljoin
+from datetime import date
+from urllib.parse import parse_qs, urlparse
 
 import httpx
 from bs4 import BeautifulSoup
@@ -12,830 +11,284 @@ from bs4 import BeautifulSoup
 
 REPO_DB_PATH = "databases/mods.db"
 
-# How many mod pages to enrich per GitHub Actions run.
-DETAIL_LIMIT = int(os.getenv("DETAIL_LIMIT", "50"))
-
-# Re-verify existing detail rows after this many days.
-DETAIL_REFRESH_DAYS = int(os.getenv("DETAIL_REFRESH_DAYS", "30"))
-
-# Delay between requests in seconds. Keep this polite.
-REQUEST_DELAY_SECONDS = float(os.getenv("REQUEST_DELAY_SECONDS", "2.0"))
-
-# Set RESCRAPE_ALL=1 (workflow_dispatch input or env) to force a full
-# one-time rebuild of every detail row with the current extraction logic.
-# The flag is cleared from the database after it is used once.
-RESCRAPE_ALL = os.getenv("RESCRAPE_ALL", "").strip().lower() in {"1", "true", "yes"}
-
-BEAMNG_BASE = "https://www.beamng.com/"
-BEAMNG_ORIGIN = "https://www.beamng.com"
-
-HEADERS = {
-    "User-Agent": (
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-        "AppleWebKit/537.36 (KHTML, like Gecko) "
-        "Chrome/120.0.0.0 Safari/537.36"
-    )
+CATEGORIES = {
+    "vehicles": "https://www.beamng.com/resources/categories/vehicles.2/",
+    "scenarios": "https://www.beamng.com/resources/categories/scenarios.8/",
+    "maps": "https://www.beamng.com/resources/categories/terrains-levels-maps.9/",
+    "ui_apps": "https://www.beamng.com/resources/categories/user-interface-apps.10/",
+    "license_plates": "https://www.beamng.com/resources/categories/license-plates.15/",
+    "sounds": "https://www.beamng.com/resources/categories/sounds.13/",
+    "track_builder": "https://www.beamng.com/resources/categories/track-builder.17/",
+    "mods_of_mods": "https://www.beamng.com/resources/categories/mods-of-mods.7/",
+    "skins": "https://www.beamng.com/resources/categories/skins.12/",
+    "automation": "https://www.beamng.com/resources/categories/automation.16/",
 }
 
 
-def init_detail_table(conn):
-    conn.execute(
-        """
-        CREATE TABLE IF NOT EXISTS scraper_meta (
-            key TEXT PRIMARY KEY,
-            value TEXT
-        )
-        """
-    )
-
-    conn.execute(
-        """
-        CREATE TABLE IF NOT EXISTS mod_details (
-            id INTEGER PRIMARY KEY,
-            unique_id TEXT,
-            featured INTEGER DEFAULT 0,
-            subscriptions INTEGER DEFAULT 0,
-            first_release_date TEXT,
-            last_update_date TEXT,
-            rating_average REAL,
-            rating_count INTEGER,
-            current_version_name TEXT,
-            current_version_released_at TEXT,
-            current_version_downloads INTEGER,
-            current_version_rating_average REAL,
-            current_version_rating_count INTEGER,
-            screenshots_json TEXT,
-            videos_json TEXT,
-            tags_json TEXT,
-            scraped_at TEXT NOT NULL
-        )
-        """
-    )
-    conn.commit()
-
-
-def apply_rescrape_flag(conn):
-    """
-    If RESCRAPE_ALL=1 was passed and hasn't been applied yet, wipe
-    scraped_at so every mod becomes pending again. A marker in
-    scraper_meta ensures the rebuild happens exactly once even if the
-    workflow is re-run with the env var still set.
-    """
-    if not RESCRAPE_ALL:
-        return
-
-    row = conn.execute(
-        "SELECT value FROM scraper_meta WHERE key = 'last_full_rescrape'"
-    ).fetchone()
-
-    already_done = row and row[0] == "applied"
-    if already_done:
-        print("Full re-scrape already applied previously; skipping.")
-        return
-
-    conn.execute("UPDATE mod_details SET scraped_at = NULL")
-    conn.execute(
-        """
-        INSERT INTO scraper_meta (key, value)
-        VALUES ('last_full_rescrape', 'applied')
-        ON CONFLICT(key) DO UPDATE SET value = 'applied'
-        """
-    )
-    conn.commit()
-    print("Applied one-time full re-scrape flag (scraped_at reset).")
-
-
-def normalize_mod_url(href):
-    if not href:
-        return None
-
-    href = str(href).strip()
-
-    if href.startswith("//"):
-        href = "https:" + href
-
-    if not href.lower().startswith(("http://", "https://")):
-        href = urljoin(BEAMNG_BASE, href)
-
-    return href
-
-
-def normalize_url(base_url, href):
-    if not href:
-        return None
-    return urljoin(base_url, href)
-
-
-def absolutize_from_origin(base_url, href):
-    """Resolve against the site origin so '/data/...' style paths don't
-    get glued onto /resources/xxx/ URLs."""
-    if not href:
-        return None
-
-    href = str(href).strip()
-
-    # Protocol-relative
-    if href.startswith("//"):
-        return "https:" + href
-
-    # Root-relative -> anchor to origin, not the current page path
-    if href.startswith("/"):
-        return BEAMNG_ORIGIN + href
-
-    # Already absolute
-    if re.match(r"^https?://", href, flags=re.IGNORECASE):
-        return href
-
-    # Genuinely relative to the page
-    return urljoin(base_url, href)
-
-
-def parse_int(value):
-    if value is None:
-        return None
-    digits = re.sub(r"[^\d]", "", str(value))
-    return int(digits) if digits else None
-
-
-def parse_float(value):
-    if value is None:
-        return None
-    match = re.search(r"\d+(?:\.\d+)?", str(value))
-    return float(match.group(0)) if match else None
-
-
-def clean_text(value):
-    if value is None:
-        return None
-
-    value = str(value).strip()
-    value = re.sub(r"\s+", " ", value)
-    return value or None
-
-
-def parse_datetime_text(text):
-    """
-    Parse XenForo dates like:
-      Nov 13, 2026 at 8:14 PM
-      Nov 13, 2026
-
-    Returns an ISO timestamp when a real time exists, otherwise YYYY-MM-DD.
-    """
-    if not text:
-        return None
-
-    original = text.strip()
-    normalized = re.sub(r"\s+at\s+", " ", original)
-
-    datetime_formats = [
-        "%b %d, %Y %I:%M %p",
-        "%B %d, %Y %I:%M %p",
-    ]
-
-    for fmt in datetime_formats:
-        try:
-            parsed = datetime.strptime(normalized, fmt)
-            return parsed.replace(tzinfo=timezone.utc).isoformat()
-        except ValueError:
-            pass
-
-    date_formats = [
-        "%b %d, %Y",
-        "%B %d, %Y",
-    ]
-
-    for fmt in date_formats:
-        try:
-            parsed = datetime.strptime(original, fmt)
-            return parsed.strftime("%Y-%m-%d")
-        except ValueError:
-            continue
-
-    return None
-
-
-def get_stat_value(scope, label_fragment):
-    """
-    Extract a stat from a resource details list within `scope` (the soup
-    or any element). Example pattern:
-      <dt>Downloads</dt><dd>86,393</dd>
-    """
-    label_fragment = label_fragment.lower()
-
-    for dt in scope.select("dt"):
-        label = dt.get_text(" ", strip=True).lower()
-        if label_fragment in label:
-            dd = dt.find_next_sibling("dd")
-            if dd:
-                return dd.get_text(" ", strip=True)
-
-    return None
-
-
-def extract_unique_id(soup, page_url):
-    # Prefer the explicit Unique ID field shown on the page.
-    raw = get_stat_value(soup, "unique id")
-    if raw:
-        cleaned = re.sub(r"[^A-Za-z0-9]", "", raw)
-        if cleaned:
-            return cleaned.upper()
-
-    # Fallback: some URLs or metadata may contain the short ID.
-    match = re.search(r"/resources/[^/]+\.(\d+)/", page_url)
-    if match:
-        return match.group(1)
-
-    return None
-
-
-def extract_featured(soup):
-    # BeamNG/XenForo commonly marks featured resources with these classes.
-    if soup.select_one(".resourceInfo .label--featured"):
-        return 1
-    if soup.select_one("a[href*='featured']"):
-        return 1
-    return 0
-
-
-def extract_first_release_and_last_update(soup):
-    first_release = None
-    last_update = None
-
-    # Pattern A: separate dt/dd rows
-    raw_first = get_stat_value(soup, "first release")
-    raw_updated = get_stat_value(soup, "last update")
-
-    if raw_first:
-        first_release = parse_datetime_text(raw_first)
-    if raw_updated:
-        last_update = parse_datetime_text(raw_updated)
-
-    # Pattern B: inline text such as
-    # "First release: Aug 17, 2026 Last update: Nov 13, 2026"
-    if not first_release or not last_update:
-        text = soup.get_text(" ", strip=True)
-
-        first_match = re.search(
-            r"first release:\s*(.*?)(?:last update:|$)",
-            text,
-            flags=re.IGNORECASE,
-        )
-        update_match = re.search(
-            r"last update:\s*(.*?)(?:category:|all stats|$)",
-            text,
-            flags=re.IGNORECASE,
-        )
-
-        if first_match and not first_release:
-            first_release = parse_datetime_text(first_match.group(1))
-        if update_match and not last_update:
-            last_update = parse_datetime_text(update_match.group(1))
-
-    return first_release, last_update
-
-
-def extract_overall_rating(soup):
-    """
-    Returns (average, count).
-    Handles patterns like:
-      All-time ratings: 4.8 (56)
-      Rating: 4.8 / 5.0 · 56 ratings
-      4.73065/5, 323 ratings
-    """
-    text = soup.get_text(" ", strip=True)
-
-    all_time_match = re.search(
-        r"all-time ratings?\s*:?\s*(\d+(?:\.\d+)?)\s*/\s*5(?:\.0)?[^\d]*(\d+)\s*ratings?",
-        text,
-        flags=re.IGNORECASE,
-    )
-    if all_time_match:
-        return float(all_time_match.group(1)), int(all_time_match.group(2))
-
-    generic_match = re.search(
-        r"(\d+(?:\.\d+)?)\s*/\s*5(?:\.0)?\s*,\s*(\d+)\s*ratings?",
-        text,
-        flags=re.IGNORECASE,
-    )
-    if generic_match:
-        return float(generic_match.group(1)), int(generic_match.group(2))
-
-    return None, None
-
-
-def parse_version_name(text):
-    if not text:
-        return None
-
-    text = clean_text(text)
-
-    # Match things like:
-    # v1.1, Version 1.1, 1.1, 2021.12.29, 1.5 RELEASE
-    match = re.search(
-        r"(?:version\s*)?[vV]?\s*(\d+(?:\.\d+){0,3}(?:[-_][A-Za-z0-9]+)?)",
-        text,
-    )
-    if match:
-        version = match.group(1)
-
-        # Preserve trailing labels like "1.5 RELEASE" if present.
-        suffix_match = re.search(
-            r"(\d+(?:\.\d+){0,3})\s+([A-Z][A-Za-z]+(?:\s+[A-Z][A-Za-z]+)?)\s*$",
-            text,
-        )
-        if suffix_match and len(suffix_match.group(2)) <= 30:
-            candidate = f"{suffix_match.group(1)} {suffix_match.group(2)}"
-            if candidate.lower() not in {"released", "download now"}:
-                return candidate
-
-        return version
-
-    return text
-
-
-def extract_current_version(soup):
-    version_name = None
-    released_at = None
-    downloads = None
-    rating_average = None
-    rating_count = None
-
-    # Look for a visible version heading/tab, e.g. "Version 1.5".
-    version_candidates = soup.select(
-        ".tabs-tab.is-active, "
-        ".block--resourceVersions .block-container h3, "
-        ".resourceVersionHeader, "
-        "h2, h3, h4"
-    )
-
-    for candidate in version_candidates:
-        text = candidate.get_text(" ", strip=True)
-        if re.match(r"^\s*(?:current\s+|latest\s+)?version\b", text, flags=re.IGNORECASE):
-            parsed = parse_version_name(text)
-            if parsed and len(parsed) <= 80:
-                version_name = parsed
-                break
-
-    # Try structured version rows.
-    version_rows = soup.select(
-        ".block--resourceVersions .dataList-row, "
-        ".resourceVersions .dataList-row, "
-        "[data-template='xf-resource-version']"
-    )
-
-    target_row = None
-    if version_rows:
-        target_row = version_rows[0]
-
-    if target_row:
-        raw_released = get_stat_value(target_row, "released")
-        if not raw_released:
-            raw_released = get_stat_value(target_row, "date")
-        released_at = parse_datetime_text(raw_released)
-
-        raw_downloads = get_stat_value(target_row, "downloads")
-        downloads = parse_int(raw_downloads)
-
-        row_text = target_row.get_text(" ", strip=True)
-        rating_match = re.search(
-            r"(\d+(?:\.\d+)?)\s*/\s*5(?:\.0)?[^\d]*(\d+)\s*ratings?",
-            row_text,
-            flags=re.IGNORECASE,
-        )
-        if rating_match:
-            rating_average = float(rating_match.group(1))
-            rating_count = int(rating_match.group(2))
-
-    # Fallback: scan the whole page text for a version block.
-    text = soup.get_text(" ", strip=True)
-
-    if not version_name:
-        version_match = re.search(
-            r"(?:current|latest)\s+version\s*:?\s*([^\n\r•]+)",
-            text,
-            flags=re.IGNORECASE,
-        )
-        if version_match:
-            version_name = parse_version_name(version_match.group(1))
-
-    # "Released: Apr 27, 2025" near the version section
-    if not released_at:
-        released_match = re.search(
-            r"released\s*:?\s*([A-Z][a-z]{2,8}\s+\d{1,2},\s*\d{4})",
-            text,
-            flags=re.IGNORECASE,
-        )
-        if released_match:
-            released_at = parse_datetime_text(released_match.group(1))
-
-    # "Downloads: 18,259" appearing after the version/released section
-    if downloads is None:
-        download_match = re.search(
-            r"released\s*:?\s*[A-Z][a-z]{2,8}\s+\d{1,2},\s*\d{4}\s*downloads\s*:?\s*([\d,]+)",
-            text,
-            flags=re.IGNORECASE,
-        )
-        if download_match:
-            downloads = parse_int(download_match.group(1))
-
-    # "Version Rating: 4.5/5, 69 ratings"
-    if rating_average is None or rating_count is None:
-        vr_match = re.search(
-            r"version\s+rating\s*:?\s*(?:\d\s*)*?(\d+(?:\.\d+)?)\s*/\s*5(?:\.0)?\s*,?\s*(\d+)\s*ratings?",
-            text,
-            flags=re.IGNORECASE,
-        )
-        if vr_match:
-            rating_average = float(vr_match.group(1))
-            rating_count = int(vr_match.group(2))
-
-    return {
-        "name": version_name,
-        "released_at": released_at,
-        "downloads": downloads,
-        "rating_average": rating_average,
-        "rating_count": rating_count,
-    }
-
-
-def extract_screenshots(soup, page_url):
-    urls = []
-    seen = set()
-
-    # XenForo image attachments often use .lbLink or bbImage wrappers.
-    candidates = soup.select(
-        ".bbImage img, "
-        "a.lbLink img, "
-        ".attachment.image img, "
-        ".message-body .bbWrapper img, "
-        ".resourceSidebar img, "
-        ".block-body img, "
-        "article img"
-    )
-
-    for img in candidates:
-        # Prefer full-size source from data-src or lazy-load attributes.
-        src = (
-            img.get("data-src")
-            or img.get("data-full-url")
-            or img.get("src")
-        )
-
-        absolute = absolutize_from_origin(page_url, src)
-        if not absolute:
-            continue
-
-        lowered = absolute.lower()
-
-        skip_markers = [
-            "smiley",
-            "emoji",
-            "placeholder",
-            "resource_icon",
-            "avatar",
-            "user_banner",
-            "badge",
-            "icon.png",
-            "logo",
-        ]
-
-        if any(marker in lowered for marker in skip_markers):
-            continue
-
-        # Only keep actual attachment images.
-        if "/data/attachments/" not in lowered:
-            continue
-
-        if absolute not in seen:
-            seen.add(absolute)
-            urls.append(absolute)
-
-    return urls
-
-
-def extract_videos(soup, page_url):
-    videos = []
-    seen = set()
-
-    def add(url, kind):
-        if not url:
-            return
-
-        yt = re.search(
-            r"(?:youtube\.com/watch\?(?:[^\"'&\s]*&)??v=|youtu\.be/|youtube\.com/embed/|youtube\.com/v/)([A-Za-z0-9_-]{6,})",
-            url,
-        )
-        vimeo = re.search(
-            r"(?:player\.vimeo\.com/video/|vimeo\.com/)(\d{6,})",
-            url,
-        )
-
-        if yt:
-            canonical = f"https://www.youtube.com/embed/{yt.group(1)}"
-        elif vimeo:
-            canonical = f"https://player.vimeo.com/video/{vimeo.group(1)}"
-        else:
-            return
-
-        if canonical not in seen:
-            seen.add(canonical)
-            videos.append({"type": kind, "url": canonical})
-
-    # 1) Actual iframes (server-rendered embeds)
-    for iframe in soup.select("iframe[src], iframe[data-src]"):
-        src = iframe.get("src") or iframe.get("data-src")
-        add(absolutize_from_origin(page_url, src), "embed")
-
-    # 2) Links pointing at watch/youtu.be URLs (skip channel/playlist links)
-    for anchor in soup.select("a[href]"):
-        href = anchor.get("href") or ""
-        lowered = href.lower()
-        if any(x in lowered for x in ("user/", "/channel/", "/c/", "playlist")):
-            continue
-        add(href, "link")
-
-    # 3) Regex-scan the whole HTML for video IDs hidden inside bbMedia
-    #    wrapper attributes, JSON blobs, or escaped URLs.
-    html = str(soup)
-
-    for match in re.finditer(
-        r"(?:youtube\.com/(?:watch\?(?:[^\"'&\\\s]*&)?)?v=|youtu\.be/|youtube\.com/embed/|youtube\.com/v/)([A-Za-z0-9_-]{6,})",
-        html,
-        flags=re.IGNORECASE,
-    ):
-        add(f"https://www.youtube.com/watch?v={match.group(1)}", "embed")
-
-    for match in re.finditer(
-        r"(?:player\.vimeo\.com/video/|vimeo\.com/)(\d{6,})",
-        html,
-    ):
-        add(f"https://player.vimeo.com/video/{match.group(1)}", "embed")
-
-    return videos
-
-
-TAG_STOPWORDS = {
-    "tags", "all tags", "view all", "watch this resource",
-    "overview", "updates", "reviews", "discussion",
-    "version history", "information", "read more", "report",
-    "share this resource", "discuss this resource",
-}
-
-
-def _add_tag(tags, text):
-    text = clean_text(text)
-    if not text:
-        return
-    if len(text) > 40 or len(text.split()) > 3:
-        return
-    if text.lower() in TAG_STOPWORDS:
-        return
-    if text not in tags:
-        tags.append(text)
-
-
-def extract_tags(soup):
-    tags = []
-
-    # --- Strategy A: positional, anchored on the literal "Tags:" label ---
-    label = None
-    for el in soup.find_all(string=re.compile(r"^\s*Tags\s*:?\s*$", re.IGNORECASE)):
-        label = el.parent
-        break
-
-    if label is not None:
-        container = (
-            label.find_parent(["div", "ul", "span", "section", "aside", "p", "li"])
-            or label.parent
-        )
-
-        if container is not None:
-            for anchor in container.select("a"):
-                _add_tag(tags, anchor.get_text(strip=True))
-
-            sibling = getattr(container, "next_sibling", None)
-            steps = 0
-            while sibling is not None and steps < 6:
-                if getattr(sibling, "name", None) is None:
-                    sibling = getattr(sibling, "next_sibling", None)
-                    steps += 1
-                    continue
-
-                text = sibling.get_text(" ", strip=True).lower()
-                if any(k in text for k in ("overview", "updates (", "reviews (")):
-                    break
-
-                for anchor in sibling.select("a"):
-                    _add_tag(tags, anchor.get_text(strip=True))
-
-                sibling = getattr(sibling, "next_sibling", None)
-                steps += 1
-
-    # --- Strategy B: broadened attribute/href selectors as fallback ---
-    if not tags:
-        selectors = [
-            ".tagItem",
-            "a.tagItem",
-            ".block--tags a",
-            ".block--resourceTags a",
-            "a[href*='tags']",   # catches /tags/, ?tags/, &tags/, etc.
-            "a[href*='tag=']",
-        ]
-        for selector in selectors:
-            for anchor in soup.select(selector):
-                _add_tag(tags, anchor.get_text(strip=True))
-
-    # --- Strategy C: raw-HTML regex for tag-link patterns anywhere ---
-    if not tags:
-        html = str(soup)
-        for match in re.finditer(
-            r"<a\b[^>]*href=[\"'][^\"']*(?:tags|%2Ftags|\?tags)[^\"']*[\"'][^>]*>(.*?)</a>",
-            html,
-            flags=re.IGNORECASE | re.DOTALL,
-        ):
-            inner = re.sub(r"<[^>]+>", "", match.group(1))
-            _add_tag(tags, inner)
-
-    return tags
-
-
-def scrape_detail_page(client, mod_url):
-    normalized_url = normalize_mod_url(mod_url)
-    if not normalized_url:
-        raise ValueError(f"Invalid mod URL: {mod_url!r}")
-
-    response = client.get(normalized_url)
-    response.raise_for_status()
-
-    soup = BeautifulSoup(response.text, "html.parser")
-    page_url = str(response.url)
-
-    unique_id = extract_unique_id(soup, page_url)
-    featured = extract_featured(soup)
-    subscriptions = parse_int(get_stat_value(soup, "subscriptions"))
-    first_release, last_update = extract_first_release_and_last_update(soup)
-    rating_average, rating_count = extract_overall_rating(soup)
-    version_info = extract_current_version(soup)
-    screenshots = extract_screenshots(soup, page_url)
-    videos = extract_videos(soup, page_url)
-    tags = extract_tags(soup)
-
-    return {
-        "unique_id": unique_id,
-        "featured": featured,
-        "subscriptions": subscriptions or 0,
-        "first_release_date": first_release,
-        "last_update_date": last_update,
-        "rating_average": rating_average,
-        "rating_count": rating_count,
-        "current_version_name": version_info["name"],
-        "current_version_released_at": version_info["released_at"],
-        "current_version_downloads": version_info["downloads"],
-        "current_version_rating_average": version_info["rating_average"],
-        "current_version_rating_count": version_info["rating_count"],
-        "screenshots_json": json.dumps(screenshots),
-        "videos_json": json.dumps(videos),
-        "tags_json": json.dumps(tags),
-        "scraped_at": datetime.now(timezone.utc).isoformat(),
-    }
-
-
-def get_pending_mod_ids(conn, limit):
-    """
-    Select mods for enrichment or re-verification.
-
-    Priority:
-      1. Never scraped (or reset by the re-scrape flag)
-      2. Existing records with incomplete/suspicious data
-      3. Oldest detail scrape
-    """
-    cursor = conn.cursor()
+def save_last_page(cursor, conn, category_name, page):
+    """Insert or update the saved page for a category."""
     cursor.execute(
         """
-        SELECT m.id, m.mod_url
-        FROM mods AS m
-        LEFT JOIN mod_details AS d ON d.id = m.id
-        WHERE
-            m.mod_url IS NOT NULL
-            AND m.mod_url != ''
-            AND (
-                m.mod_url LIKE 'https://www.beamng.com/resources/%'
-                OR m.mod_url LIKE 'https://beamng.com/resources/%'
-            )
-            AND (
-                d.scraped_at IS NULL
-                OR julianday('now') - julianday(d.scraped_at) >= ?
-                OR d.first_release_date IS NULL
-                OR d.last_update_date IS NULL
-                OR d.rating_average IS NULL
-                OR d.subscriptions = 0
-                OR d.tags_json IN ('[]', 'null')
-                OR d.current_version_name IS NULL
-            )
-        ORDER BY
-            CASE WHEN d.scraped_at IS NULL THEN 0 ELSE 1 END,
-            CASE
-                WHEN d.first_release_date IS NULL
-                  OR d.last_update_date IS NULL
-                  OR d.rating_average IS NULL
-                  OR d.subscriptions = 0
-                  OR d.tags_json IN ('[]', 'null')
-                  OR d.current_version_name IS NULL
-                THEN 0
-                ELSE 1
-            END,
-            d.scraped_at ASC,
-            m.downloads DESC
-        LIMIT ?
+        INSERT INTO scraper_state (category, last_page)
+        VALUES (?, ?)
+        ON CONFLICT(category) DO UPDATE SET last_page = excluded.last_page
         """,
-        (float(DETAIL_REFRESH_DAYS), limit),
+        (category_name, page),
     )
-    return cursor.fetchall()
+    conn.commit()
 
 
-def main():
-    if not os.path.exists(REPO_DB_PATH):
-        print(f"Database not found at {REPO_DB_PATH}. Run the listing scraper first.")
-        return
+def page_number_from_url(url):
+    """Return the ?page= number, or 1 if there is no page parameter."""
+    query = parse_qs(urlparse(str(url)).query)
+    try:
+        return int(query.get("page", ["1"])[0])
+    except (TypeError, ValueError):
+        return 1
 
+
+def run_scraper():
+    headers = {
+        "User-Agent": (
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+            "AppleWebKit/537.36 (KHTML, like Gecko) "
+            "Chrome/120.0.0.0 Safari/537.36"
+        )
+    }
+
+    os.makedirs(os.path.dirname(REPO_DB_PATH), exist_ok=True)
     conn = sqlite3.connect(REPO_DB_PATH)
-    conn.execute("PRAGMA busy_timeout = 30000")
-    init_detail_table(conn)
-    apply_rescrape_flag(conn)
+    cursor = conn.cursor()
 
-    pending = get_pending_mod_ids(conn, DETAIL_LIMIT)
-    print(f"Found {len(pending)} mods to enrich or re-verify.")
+    # UPDATED SCHEMA: id is now the BeamNG Resource ID (No AUTOINCREMENT)
+    cursor.execute(
+        """
+        CREATE TABLE IF NOT EXISTS mods (
+            id INTEGER PRIMARY KEY,
+            title TEXT NOT NULL,
+            author TEXT NOT NULL,
+            category TEXT NOT NULL,
+            mod_url TEXT,
+            image_url TEXT,
+            downloads INTEGER DEFAULT 0,
+            indexed_at TEXT NOT NULL
+        )
+        """
+    )
 
-    success = 0
-    failed = 0
+    cursor.execute(
+        """
+        CREATE TABLE IF NOT EXISTS scraper_state (
+            category TEXT PRIMARY KEY,
+            last_page INTEGER DEFAULT 1
+        )
+        """
+    )
+    conn.commit()
 
-    with httpx.Client(headers=HEADERS, follow_redirects=True, timeout=30.0) as client:
-        for resource_id, mod_url in pending:
-            try:
-                print(f"Enriching #{resource_id}: {mod_url}")
-                details = scrape_detail_page(client, mod_url)
+    total_added = 0
+    total_updated = 0
 
-                conn.execute(
-                    """
-                    INSERT INTO mod_details (
-                        id, unique_id, featured, subscriptions,
-                        first_release_date, last_update_date,
-                        rating_average, rating_count,
-                        current_version_name, current_version_released_at,
-                        current_version_downloads, current_version_rating_average,
-                        current_version_rating_count,
-                        screenshots_json, videos_json, tags_json, scraped_at
-                    )
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    ON CONFLICT(id) DO UPDATE SET
-                        unique_id = excluded.unique_id,
-                        featured = excluded.featured,
-                        subscriptions = excluded.subscriptions,
-                        first_release_date = excluded.first_release_date,
-                        last_update_date = excluded.last_update_date,
-                        rating_average = excluded.rating_average,
-                        rating_count = excluded.rating_count,
-                        current_version_name = excluded.current_version_name,
-                        current_version_released_at = excluded.current_version_released_at,
-                        current_version_downloads = excluded.current_version_downloads,
-                        current_version_rating_average = excluded.current_version_rating_average,
-                        current_version_rating_count = excluded.current_version_rating_count,
-                        screenshots_json = excluded.screenshots_json,
-                        videos_json = excluded.videos_json,
-                        tags_json = excluded.tags_json,
-                        scraped_at = excluded.scraped_at
-                    """,
-                    (
-                        resource_id,
-                        details["unique_id"],
-                        details["featured"],
-                        details["subscriptions"],
-                        details["first_release_date"],
-                        details["last_update_date"],
-                        details["rating_average"],
-                        details["rating_count"],
-                        details["current_version_name"],
-                        details["current_version_released_at"],
-                        details["current_version_downloads"],
-                        details["current_version_rating_average"],
-                        details["current_version_rating_count"],
-                        details["screenshots_json"],
-                        details["videos_json"],
-                        details["tags_json"],
-                        details["scraped_at"],
-                    ),
+    with httpx.Client(
+        headers=headers,
+        follow_redirects=True,
+        timeout=30.0,
+    ) as client:
+        for category_name, base_url in CATEGORIES.items():
+            category_added = 0
+            category_updated = 0
+
+            cursor.execute(
+                "SELECT last_page FROM scraper_state WHERE category = ?",
+                (category_name,),
+            )
+            row = cursor.fetchone()
+            current_page = row[0] if row else 1
+
+            pages_to_scrape = 20
+            pages_scraped = 0
+
+            while pages_scraped < pages_to_scrape:
+                target_url = (
+                    base_url
+                    if current_page == 1
+                    else f"{base_url}?page={current_page}"
                 )
-                conn.commit()
-                success += 1
-            except Exception as exc:
-                failed += 1
-                print(f"Failed to enrich {resource_id}: {exc}")
 
-            time.sleep(REQUEST_DELAY_SECONDS)
+                try:
+                    response = client.get(target_url)
+                except httpx.HTTPError as exc:
+                    print(f"[{category_name}] Request failed for {target_url}: {exc}")
+                    break
+
+                final_page = page_number_from_url(response.url)
+                print(
+                    f"[{category_name}] Requested page {current_page}; "
+                    f"final URL is {response.url} (page {final_page})"
+                )
+
+                if final_page < current_page:
+                    print(
+                        f"[{category_name}] Redirected from page {current_page} "
+                        f"to page {final_page}; resetting to page 1."
+                    )
+                    save_last_page(cursor, conn, category_name, 1)
+                    break
+
+                if response.status_code == 404:
+                    print(
+                        f"[{category_name}] Got 404 on page {current_page}; "
+                        "resetting to page 1."
+                    )
+                    save_last_page(cursor, conn, category_name, 1)
+                    break
+
+                response.raise_for_status()
+                soup = BeautifulSoup(response.text, "html.parser")
+                items = soup.select(".resourceListItem")
+
+                print(
+                    f"[{category_name}] Page {current_page}: "
+                    f"Found {len(items)} items."
+                )
+
+                if not items:
+                    print(
+                        f"[{category_name}] No items found on page "
+                        f"{current_page}; resetting to page 1."
+                    )
+                    save_last_page(cursor, conn, category_name, 1)
+                    break
+
+                page_new = 0
+                page_updated = 0
+
+                for item in items:
+                    title_links = item.select("h3.title a")
+                    if not title_links:
+                        continue
+
+                    title_link = title_links[-1]
+                    title = title_link.get_text(strip=True)
+                    mod_link = title_link.get("href", "")
+
+                    # --- Extract BeamNG Resource ID ---
+                    id_match = re.search(r"\.(\d+)", mod_link)
+                    if not id_match:
+                        continue  # Skip if no ID found in URL
+                    resource_id = int(id_match.group(1))
+
+                    if mod_link.startswith("http"):
+                        mod_url = mod_link
+                    else:
+                        mod_url = f"https://www.beamng.com/{mod_link.lstrip('/')}"
+
+                    author_tag = (
+                        item.select_one(".resourceDetails .username")
+                        or item.select_one(".resourceDetails a")
+                    )
+                    author = author_tag.get_text(strip=True) if author_tag else "Unknown"
+
+                    downloads = 0
+                    stats_block = item.select_one(".resourceStats")
+                    if stats_block:
+                        for dt in stats_block.select("dt"):
+                            if "download" in dt.get_text(" ", strip=True).lower():
+                                dd = dt.find_next_sibling("dd")
+                                if dd:
+                                    digits = re.sub(
+                                        r"[^\d]",
+                                        "",
+                                        dd.get_text(" ", strip=True),
+                                    )
+                                    if digits:
+                                        downloads = int(digits)
+                                break
+
+                    image_url = ""
+                    img_tag = item.select_one(".resourceIcon img")
+                    if img_tag:
+                        img_src = img_tag.get("data-src") or img_tag.get("src", "")
+                        if img_src and "resource_icon.png" not in img_src:
+                            if img_src.startswith("http"):
+                                image_url = img_src
+                            else:
+                                image_url = (
+                                    f"https://www.beamng.com/"
+                                    f"{img_src.lstrip('/')}"
+                                )
+
+                    # Use the extracted resource_id for the fallback image URL
+                    if not image_url:
+                        folder = str(resource_id // 1000)
+                        image_url = (
+                            "https://www.beamng.com/data/resource_icons/"
+                            f"{folder}/{resource_id}.jpg"
+                        )
+
+                    # --- Database Logic: UPSERT using BeamNG ID ---
+                    # Check if it exists for accurate "new" vs "updated" counting
+                    cursor.execute("SELECT id FROM mods WHERE id = ?", (resource_id,))
+                    exists = cursor.fetchone()
+
+                    cursor.execute(
+                        """
+                        INSERT INTO mods (
+                            id, title, author, category, mod_url,
+                            image_url, downloads, indexed_at
+                        )
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                        ON CONFLICT(id) DO UPDATE SET
+                            title = excluded.title,
+                            author = excluded.author,
+                            downloads = excluded.downloads,
+                            image_url = excluded.image_url,
+                            mod_url = excluded.mod_url
+                        """,
+                        (
+                            resource_id,
+                            title,
+                            author,
+                            category_name,
+                            mod_url,
+                            image_url,
+                            downloads,
+                            str(date.today()),
+                        ),
+                    )
+
+                    if exists:
+                        page_updated += 1
+                        category_updated += 1
+                    else:
+                        page_new += 1
+                        category_added += 1
+
+                conn.commit()
+                print(
+                    f"  -> Added {page_new} new | "
+                    f"Updated {page_updated} stats."
+                )
+
+                current_page += 1
+                pages_scraped += 1
+                save_last_page(cursor, conn, category_name, current_page)
+
+                time.sleep(0.5)
+
+            total_added += category_added
+            total_updated += category_updated
+            print(
+                f"Finished '{category_name}': "
+                f"{category_added} new, {category_updated} updated.\n"
+            )
 
     conn.close()
-    print(f"Detail scraper finished. Success={success}, Failed={failed}")
+    print(
+        f"Scraper finished! Added {total_added} new mods, "
+        f"updated stats for {total_updated} mods."
+    )
 
 
 if __name__ == "__main__":
-    main()
+    run_scraper()
