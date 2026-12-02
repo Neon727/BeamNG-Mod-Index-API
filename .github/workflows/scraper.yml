@@ -31,6 +31,9 @@ jobs:
       - name: Run multi-category scraper
         run: python scraper.py
 
+      - name: Run listing scraper
+        run: python detail_scraper.py
+
       - name: Commit and push updated database
         run: |
           git config --local user.email "action@github.com"
