@@ -449,7 +449,7 @@ async def create_api_key(
 
 @app.get("/", summary="API Root & Health Check")
 def read_root():
-    return {
+    return pretty_json_response({
         "message": "Welcome to the BeamNG Mod Index API!",
         "status": "online",
         "documentation": "Visit /docs for interactive Swagger UI",
@@ -463,7 +463,7 @@ def read_root():
         },
         "anonymous_rate_limit": "15 requests per minute per IP",
         "authenticated_read_limit": "120 requests per minute per API key",
-    }
+    })
 
 
 @app.get("/categories", summary="Get all categories and their mod counts")
