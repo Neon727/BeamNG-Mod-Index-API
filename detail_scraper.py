@@ -23,8 +23,6 @@ REQUEST_DELAY_SECONDS = float(os.getenv("REQUEST_DELAY_SECONDS", "2.0"))
 
 # Set RESCRAPE_ALL=1 (workflow_dispatch input or env) to force a full
 # rebuild of every detail row with the current extraction logic.
-# The workflow step clears the marker before running, so the checkbox
-# works every time it is ticked.
 RESCRAPE_ALL = os.getenv("RESCRAPE_ALL", "").strip().lower() in {"1", "true", "yes"}
 
 # Sentinel timestamp meaning "definitely stale" for the pending query.
@@ -124,8 +122,6 @@ def apply_rescrape_flag(conn):
     """
     If RESCRAPE_ALL=1 was passed and hasn't been applied yet, mark every
     detail row as stale so the pending query re-scrapes everything.
-    A marker in scraper_meta ensures the rebuild happens exactly once
-    even if the workflow is re-run with the env var still set.
     """
     if not RESCRAPE_ALL:
         return
@@ -139,15 +135,12 @@ def apply_rescrape_flag(conn):
         print("Full re-scrape already applied previously; skipping.")
         return
 
-    # Sentinel epoch date: sorts before every real scrape in the
-    # ORDER BY d.scraped_at ASC, and counts as maximally stale.
     conn.execute(
         "UPDATE mod_details SET scraped_at = ?", (STALE_SENTINEL,)
     )
     conn.commit()
 
-    # Drop the old one-time marker; the workflow step now manages it,
-    # so leaving it would block future rebuilds.
+    # Drop any old one-time marker; the workflow step manages it now.
     conn.execute("DELETE FROM scraper_meta WHERE key = 'last_full_rescrape'")
     conn.commit()
 
@@ -259,18 +252,47 @@ def parse_datetime_text(text):
 
 def get_stat_value(scope, label_fragment):
     """
-    Extract a stat from a resource details list within `scope` (the soup
-    or any element). Example pattern:
-      <dt>Downloads</dt><dd>86,393</dd>
+    Extract a stat value next to a label, regardless of whether the site
+    renders it as dt/dd, th/td, or paired divs/spans.
+    Example patterns handled:
+      <dt>Subscriptions</dt><dd>222,745</dd>
+      <div class="dataList-cell">Subscriptions</div><div class="dataList-cell">222,745</div>
+      <span class="label">First Release:</span> <span class="value">Mar 6, 2023</span>
     """
-    label_fragment = label_fragment.lower()
+    label_fragment = label_fragment.lower().rstrip(":")
 
+    # Strategy A: definition lists
     for dt in scope.select("dt"):
-        label = dt.get_text(" ", strip=True).lower()
+        label = dt.get_text(" ", strip=True).lower().rstrip(":")
         if label_fragment in label:
             dd = dt.find_next_sibling("dd")
             if dd:
                 return dd.get_text(" ", strip=True)
+
+    # Strategy B: any element whose own text IS just the label; take the
+    # next sibling's text as the value.
+    for el in scope.find_all(["div", "span", "p", "li", "th", "td"]):
+        own = "".join(
+            child for child in el.find_all(string=True, recursive=False)
+        ).strip().lower().rstrip(":")
+        if not own or len(own) > 40:
+            continue
+        if label_fragment in own:
+            sib = el.find_next_sibling()
+            if sib:
+                val = sib.get_text(" ", strip=True)
+                if val and label_fragment not in val.lower():
+                    return val
+
+    # Strategy C: regex over flattened text: "Subscriptions : 222745"
+    text = scope.get_text(" ", strip=True)
+    m = re.search(
+        re.escape(label_fragment.title())
+        + r"\s*:?\s*([^:]{1,60}?)(?=\s+[A-Z][a-z]+:?|\s*$)",
+        text,
+    )
+    if m:
+        return m.group(1).strip()
 
     return None
 
@@ -292,7 +314,6 @@ def extract_unique_id(soup, page_url):
 
 
 def extract_featured(soup):
-    # BeamNG/XenForo commonly marks featured resources with these classes.
     if soup.select_one(".resourceInfo .label--featured"):
         return 1
     if soup.select_one("a[href*='featured']"):
@@ -304,7 +325,6 @@ def extract_first_release_and_last_update(soup):
     first_release = None
     last_update = None
 
-    # Pattern A: separate dt/dd rows
     raw_first = get_stat_value(soup, "first release")
     raw_updated = get_stat_value(soup, "last update")
 
@@ -372,8 +392,6 @@ def parse_version_name(text):
 
     text = clean_text(text)
 
-    # Match things like:
-    # v1.1, Version 1.1, 1.1, 2021.12.29, 1.5 RELEASE
     match = re.search(
         r"(?:version\s*)?[vV]?\s*(\d+(?:\.\d+){0,3}(?:[-_][A-Za-z0-9]+)?)",
         text,
@@ -461,7 +479,6 @@ def extract_current_version(soup):
         if version_match:
             version_name = parse_version_name(version_match.group(1))
 
-    # "Released: Apr 27, 2025" near the version section
     if not released_at:
         released_match = re.search(
             r"released\s*:?\s*([A-Z][a-z]{2,8}\s+\d{1,2},\s*\d{4})",
@@ -471,7 +488,6 @@ def extract_current_version(soup):
         if released_match:
             released_at = parse_datetime_text(released_match.group(1))
 
-    # "Downloads: 18,259" appearing after the version/released section
     if downloads is None:
         download_match = re.search(
             r"released\s*:?\s*[A-Z][a-z]{2,8}\s+\d{1,2},\s*\d{4}\s*downloads\s*:?\s*([\d,]+)",
@@ -481,7 +497,6 @@ def extract_current_version(soup):
         if download_match:
             downloads = parse_int(download_match.group(1))
 
-    # "Version Rating: 4.5/5, 69 ratings"
     if rating_average is None or rating_count is None:
         vr_match = re.search(
             r"version\s+rating\s*:?\s*(?:\d\s*)*?(\d+(?:\.\d+)?)\s*/\s*5(?:\.0)?\s*,?\s*(\d+)\s*ratings?",
@@ -501,11 +516,55 @@ def extract_current_version(soup):
     }
 
 
+IMAGE_EXT_RE = re.compile(r"\.(jpe?g|png|webp|gif|bmp)(\?|$)", re.IGNORECASE)
+
+SKIP_MARKERS = [
+    "smiley",
+    "emoji",
+    "placeholder",
+    "resource_icon",
+    "avatar",
+    "user_banner",
+    "badge",
+    "logo",
+    "/styles/",
+]
+
+
+def _looks_like_screenshot(url):
+    lowered = url.lower()
+
+    if any(marker in lowered for marker in SKIP_MARKERS):
+        return False
+
+    # Primary pattern: XenForo attachment files.
+    if "/data/attachments/" in lowered:
+        return True
+
+    # Secondary: lightbox/proxy links pointing at real image files.
+    if ("/proxy/" in lowered or "/uploads/" in lowered) and IMAGE_EXT_RE.search(lowered):
+        return True
+
+    return False
+
+
 def extract_screenshots(soup, page_url):
     urls = []
     seen = set()
 
-    # XenForo image attachments often use .lbLink or bbImage wrappers.
+    def add(candidate):
+        absolute = absolutize_from_origin(page_url, candidate)
+        if not absolute:
+            return
+        if not _looks_like_screenshot(absolute):
+            return
+        # Dedupe ignoring query strings (?1614891746 cache-busters vary).
+        key = absolute.split("?")[0]
+        if key not in seen:
+            seen.add(key)
+            urls.append(absolute)
+
+    # 1) <img> tags anywhere plausible: prefer lazy-load source attrs.
     candidates = soup.select(
         ".bbImage img, "
         "a.lbLink img, "
@@ -517,43 +576,27 @@ def extract_screenshots(soup, page_url):
     )
 
     for img in candidates:
-        # Prefer full-size source from data-src or lazy-load attributes.
-        src = (
-            img.get("data-src")
-            or img.get("data-full-url")
-            or img.get("src")
-        )
+        for attr in ("data-src", "data-full-url", "data-url", "src"):
+            value = img.get(attr)
+            if value:
+                add(value)
 
-        absolute = absolutize_from_origin(page_url, src)
-        if not absolute:
-            continue
+    # 2) Lightbox anchors carry the FULL-SIZE url in href while the <img>
+    #    src is only a preview. This is usually the real screenshot source.
+    for anchor in soup.select("a.lbLink[href], a[href*='/data/attachments/']"):
+        add(anchor.get("href"))
 
-        lowered = absolute.lower()
+    # 3) Last resort: regex-scan the raw HTML for attachment URLs that the
+    #    DOM walk missed (escaped JSON payloads, srcset entries, etc.).
+    html = str(soup).replace("\\/", "/")
+    for match in re.finditer(
+        r"https?://[^\"'\s<>\\]*?/data/attachments/[^\s\"'<>\\]+?\.(?:jpe?g|png|webp|gif)[^\"'\s<>\\]*",
+        html,
+        flags=re.IGNORECASE,
+    ):
+        add(match.group(0))
 
-        skip_markers = [
-            "smiley",
-            "emoji",
-            "placeholder",
-            "resource_icon",
-            "avatar",
-            "user_banner",
-            "badge",
-            "icon.png",
-            "logo",
-        ]
-
-        if any(marker in lowered for marker in skip_markers):
-            continue
-
-        # Only keep actual attachment images.
-        if "/data/attachments/" not in lowered:
-            continue
-
-        if absolute not in seen:
-            seen.add(absolute)
-            urls.append(absolute)
-
-    return urls
+    return urls[:30]  # cap; description galleries can be huge
 
 
 def extract_videos(soup, page_url):
@@ -635,7 +678,6 @@ def _add_tag(tags, anchor):
         return
 
     # Hard gate: only accept links that actually point to the tag route.
-    # Kills "Subscribe", "Updates (7)", usernames, review titles, etc.
     href = (anchor.get("href") or "").lower().replace("\\/", "/")
     if "tag" not in href:
         return
@@ -669,7 +711,7 @@ def extract_tags(soup):
             "a.tagItem",
             ".block--tags a",
             ".block--resourceTags a",
-            "a[href*='tags']",   # catches /tags/, ?tags/, &tags/, etc.
+            "a[href*='tags']",
             "a[href*='tag=']",
         ]
         for selector in selectors:
