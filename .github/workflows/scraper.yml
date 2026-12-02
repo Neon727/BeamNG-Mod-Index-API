@@ -6,7 +6,7 @@ on:
   workflow_dispatch: # Lets you trigger it manually anytime from your GitHub Actions tab
     inputs:
       rescrape_all:
-        description: "Force a full rebuild of mod_details (one-time)"
+        description: "Force full rebuild of mod_details NOW (clears marker first, so it works every time)"
         type: boolean
         default: false
 
@@ -42,7 +42,25 @@ jobs:
           # DETAIL_LIMIT: "50"
           # DETAIL_REFRESH_DAYS: "30"
           # REQUEST_DELAY_SECONDS: "2.0"
-        run: python detail_scraper.py
+        run: |
+          # If the operator explicitly requested a full re-scrape, clear the
+          # one-time marker so detail_scraper.py actually applies the flag again.
+          if [ "${RESCRAPE_ALL}" = "true" ] && [ -f databases/mods.db ]; then
+            python - <<'EOF'
+          import sqlite3
+          conn = sqlite3.connect("databases/mods.db")
+          try:
+              n = conn.execute(
+                  "DELETE FROM scraper_meta WHERE key = 'last_full_rescrape'"
+              ).rowcount
+              conn.commit()
+              print(f"Cleared rescrape marker (rows deleted: {n})")
+          except sqlite3.OperationalError:
+              print("No scraper_meta table yet; nothing to clear.")
+          EOF
+          fi
+
+          python detail_scraper.py
 
       - name: Commit and push updated database
         run: |
