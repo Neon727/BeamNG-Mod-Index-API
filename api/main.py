@@ -631,7 +631,6 @@ def mod_carousel():
                 border-radius: 16px;
                 box-shadow: 0 20px 50px rgba(0,0,0,0.7);
                 overflow: hidden;
-                transition: transform 0.4s ease;
             }
             .image-container {
                 position: relative;
@@ -645,20 +644,15 @@ def mod_carousel():
                 height: 100%;
                 object-fit: cover;
                 opacity: 0;
-                transform: scale(1.05);
-                transition: opacity 0.6s ease, transform 0.6s ease, filter 0.6s ease;
+                transition: opacity 0.3s ease, filter 0.3s ease;
             }
-            /* While loading, we show the blurry thumbnail */
             .mod-image.loading {
                 opacity: 0.6;
-                filter: blur(8px);
-                transform: scale(1.1);
+                filter: blur(15px) brightness(0.7);
             }
-            /* When high-res loads, it snaps into focus */
             .mod-image.loaded {
                 opacity: 1;
-                filter: blur(0px);
-                transform: scale(1);
+                filter: blur(0px) brightness(1);
             }
             .mod-info {
                 padding: 24px;
@@ -667,7 +661,6 @@ def mod_carousel():
                 font-size: 1.4rem;
                 font-weight: 800;
                 margin: 0 0 4px 0;
-                letter-spacing: -0.5px;
                 white-space: nowrap;
                 overflow: hidden;
                 text-overflow: ellipsis;
@@ -692,7 +685,6 @@ def mod_carousel():
                 border-radius: 20px;
                 text-transform: uppercase;
                 font-size: 0.75rem;
-                letter-spacing: 0.5px;
             }
             .downloads-text { color: #4caf50; }
             .mod-details {
@@ -707,6 +699,7 @@ def mod_carousel():
                 display: flex;
                 flex-direction: column;
                 gap: 6px;
+                min-height: 65px;
             }
             .mod-link {
                 display: block;
@@ -717,7 +710,6 @@ def mod_carousel():
                 padding: 14px;
                 border-radius: 8px;
                 font-weight: 700;
-                font-size: 1rem;
                 transition: background 0.2s, transform 0.2s;
             }
             .mod-link:hover { background: #d32f2f; transform: scale(1.02); }
@@ -728,7 +720,8 @@ def mod_carousel():
 
         <div class="carousel-card" id="carousel" style="display: none;">
             <div class="image-container">
-                <img id="mod-image" class="mod-image" src="" alt="Mod Image" onerror="this.src='https://www.beamng.com/styles/uix/xenresource/resource_icon.png'">
+                <!-- Added referrerpolicy to bypass BeamNG's hotlink protection -->
+                <img id="mod-image" class="mod-image" src="" alt="Mod Image" referrerpolicy="no-referrer">
             </div>
             <div class="mod-info">
                 <h2 class="mod-title" id="mod-title">Title</h2>
@@ -739,10 +732,7 @@ def mod_carousel():
                     <span class="downloads-text" id="mod-downloads">0 Downloads</span>
                 </div>
                 
-                <div class="mod-details" id="mod-details">
-                    <div class="loading-text">⏳ Loading extra details...</div>
-                </div>
-
+                <div class="mod-details" id="mod-details"></div>
                 <a href="#" id="mod-link" class="mod-link" target="_blank">Download on BeamNG</a>
             </div>
         </div>
@@ -764,9 +754,7 @@ def mod_carousel():
                         updateCarousel();
                         startAutoPlay();
                     }
-                } catch (error) {
-                    console.error("Failed to fetch mods", error);
-                }
+                } catch (error) { console.error(error); }
             }
 
             async function updateCarousel() {
@@ -774,45 +762,33 @@ def mod_carousel():
                 const imgEl = document.getElementById('mod-image');
                 const detailsDiv = document.getElementById('mod-details');
                 
-                // 1. Show the low-res thumbnail immediately, but blur it
+                // Reset image to a blurred state using the thumbnail as a quick placeholder
                 imgEl.className = 'mod-image loading';
                 imgEl.src = mod.image_url; 
 
-                // Fill text immediately
+                // Fill text instantly
                 document.getElementById('mod-title').innerText = mod.title;
                 document.getElementById('mod-author').innerText = "by " + mod.author;
                 document.getElementById('mod-category').innerText = mod.category;
                 document.getElementById('mod-downloads').innerText = mod.downloads.toLocaleString() + " Downloads";
                 document.getElementById('mod-link').href = mod.mod_url;
-                
-                detailsDiv.innerHTML = '<div class="loading-text">⏳ Loading extra details...</div>';
+                detailsDiv.innerHTML = '<div class="loading-text">⏳ Fetching details...</div>';
 
-                // 2. Fetch the details to get high-res screenshots
                 try {
                     const res = await fetch(`/mods/${mod.id}`);
                     const fullMod = await res.json();
                     
-                    // 3. Swap to high-res screenshot if available
-                    if (fullMod.details && fullMod.details.screenshots && fullMod.details.screenshots.length > 0) {
-                        // Grab a random high-res screenshot
-                        const randomScreenshot = fullMod.details.screenshots[Math.floor(Math.random() * fullMod.details.screenshots.length)];
-                        
-                        // Preload the high-res image in the background
-                        const hiResImage = new Image();
-                        hiResImage.src = randomScreenshot;
-                        hiResImage.onload = () => {
-                            // Once it's downloaded, swap the src and remove the blur
-                            imgEl.src = randomScreenshot;
-                            imgEl.className = 'mod-image loaded';
-                        };
-                    } else {
-                        // If no screenshots, just unblur the thumbnail
-                        imgEl.className = 'mod-image loaded';
-                    }
+                    let targetImage = mod.image_url; // Default to thumbnail
 
-                    // 4. Populate the details text
                     if (fullMod.details) {
                         const d = fullMod.details;
+                        
+                        // Grab the first high-res screenshot if it exists
+                        if (d.screenshots && Array.isArray(d.screenshots) && d.screenshots.length > 0) {
+                            targetImage = d.screenshots[0]; // Changed to [0] for consistency
+                        }
+
+                        // Populate details text
                         const rating = d.rating_average ? `⭐ <b>${d.rating_average}</b> (${d.rating_count} votes)` : "⭐ Unrated";
                         const subs = d.subscriptions ? `👥 <b>${d.subscriptions.toLocaleString()}</b> Subs` : "👥 0 Subs";
                         const version = d.current_version_name ? `📦 v${d.current_version_name}` : "";
@@ -826,12 +802,25 @@ def mod_carousel():
                                 ${version} ${d.first_release_date ? `• Released: ${d.first_release_date.split('T')[0]}` : ''}
                             </div>
                         `;
-                    } else {
-                        detailsDiv.innerHTML = '<div class="loading-text">No extra details indexed yet.</div>';
                     }
+
+                    // Preload the high-res image. Once it downloads, snap it in!
+                    const hiResImage = new Image();
+                    hiResImage.src = targetImage;
+                    
+                    hiResImage.onload = () => {
+                        imgEl.src = targetImage;
+                        imgEl.className = 'mod-image loaded'; 
+                    };
+                    
+                    // If the screenshot fails to load, just unblur the thumbnail
+                    hiResImage.onerror = () => {
+                        imgEl.className = 'mod-image loaded';
+                    };
+
                 } catch (e) {
-                    detailsDiv.innerHTML = '<div class="loading-text">Failed to load details.</div>';
                     imgEl.className = 'mod-image loaded';
+                    detailsDiv.innerHTML = '<div class="loading-text">Failed to load details.</div>';
                 }
             }
 
@@ -840,13 +829,8 @@ def mod_carousel():
                 if (currentIndex >= mods.length) currentIndex = 0;
                 if (currentIndex < 0) currentIndex = mods.length - 1;
                 
-                // Fade out current image
-                const imgEl = document.getElementById('mod-image');
-                imgEl.className = 'mod-image'; 
-                
-                setTimeout(() => {
-                    updateCarousel();
-                }, 400); // Wait for fade out before loading next
+                document.getElementById('mod-image').className = 'mod-image'; // Fade out
+                setTimeout(() => updateCarousel(), 300);
             }
 
             function startAutoPlay() {
@@ -864,6 +848,7 @@ def mod_carousel():
     </body>
     </html>
     """
+
 @app.get("/mods/{mod_id}", summary="Get a single mod by ID")
 async def get_mod(request: Request, mod_id: int):
     await enforce_read_limit(request)
