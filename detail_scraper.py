@@ -3,7 +3,7 @@ import os
 import re
 import sqlite3
 import time
-from datetime import date, datetime, timezone
+from datetime import datetime, timezone
 from urllib.parse import urljoin
 
 import httpx
@@ -15,8 +15,11 @@ REPO_DB_PATH = "databases/mods.db"
 # How many mod pages to enrich per GitHub Actions run.
 DETAIL_LIMIT = int(os.getenv("DETAIL_LIMIT", "50"))
 
+# Re-verify existing detail rows after this many days.
+DETAIL_REFRESH_DAYS = int(os.getenv("DETAIL_REFRESH_DAYS", "30"))
+
 # Delay between requests in seconds. Keep this polite.
-REQUEST_DELAY_SECONDS = float(os.getenv("REQUEST_DELAY_SECONDS", "2.0"))
+REQUEST_DELAY_SECONDS = float(os.getenv("REQUEST_DELAY_SECONDS", "0.5"))
 
 HEADERS = {
     "User-Agent": (
@@ -74,23 +77,50 @@ def parse_float(value):
     return float(match.group(0)) if match else None
 
 
+def clean_text(value):
+    if value is None:
+        return None
+
+    value = str(value).strip()
+    value = re.sub(r"\s+", " ", value)
+    return value or None
+
+
 def parse_datetime_text(text):
-    """Parse XenForo dates like 'Nov 13, 2026 at 8:14 PM'."""
+    """
+    Parse XenForo dates like:
+      Nov 13, 2026 at 8:14 PM
+      Nov 13, 2026
+
+    Returns an ISO timestamp when a real time exists, otherwise YYYY-MM-DD.
+    """
     if not text:
         return None
 
-    text = re.sub(r"\s+at\s+", " ", text.strip())
-    formats = [
+    original = text.strip()
+    normalized = re.sub(r"\s+at\s+", " ", original)
+
+    datetime_formats = [
         "%b %d, %Y %I:%M %p",
         "%B %d, %Y %I:%M %p",
+    ]
+
+    for fmt in datetime_formats:
+        try:
+            parsed = datetime.strptime(normalized, fmt)
+            return parsed.replace(tzinfo=timezone.utc).isoformat()
+        except ValueError:
+            pass
+
+    date_formats = [
         "%b %d, %Y",
         "%B %d, %Y",
     ]
 
-    for fmt in formats:
+    for fmt in date_formats:
         try:
-            parsed = datetime.strptime(text, fmt)
-            return parsed.replace(tzinfo=timezone.utc).isoformat()
+            parsed = datetime.strptime(original, fmt)
+            return parsed.strftime("%Y-%m-%d")
         except ValueError:
             continue
 
@@ -99,8 +129,8 @@ def parse_datetime_text(text):
 
 def get_stat_value(soup, label_fragment):
     """
-    Extract a stat from the resource sidebar/facts list.
-    Example HTML pattern:
+    Extract a stat from the resource details list.
+    Example pattern:
       <dt>Downloads</dt><dd>86,393</dd>
     """
     label_fragment = label_fragment.lower()
@@ -205,51 +235,102 @@ def extract_overall_rating(soup):
     return None, None
 
 
+def parse_version_name(text):
+    if not text:
+        return None
+
+    text = clean_text(text)
+
+    # Match things like:
+    # v1.1, Version 1.1, 1.1, Beta 3
+    match = re.search(
+        r"(?:version\s*)?[vV]?\s*(\d+(?:\.\d+){0,3}(?:[-_][A-Za-z0-9]+)?)",
+        text,
+    )
+    if match:
+        return match.group(1)
+
+    return text
+
+
 def extract_current_version(soup):
-    """
-    Best-effort extraction of the current/latest version block.
-    This will likely need tuning once we see real page HTML.
-    """
     version_name = None
     released_at = None
     downloads = None
     rating_average = None
     rating_count = None
 
-    # Try common version headings/tabs.
-    version_heading = soup.select_one(
-        ".block--resourceVersions h3, "
-        ".resourceVersion .dataList-row .dataList-cell a, "
-        ".tabularTabs--versions .tabs-tab.is-active"
+    # Look for a visible version heading/tab.
+    version_candidates = soup.select(
+        ".tabs-tab.is-active, "
+        ".block--resourceVersions .block-container h3, "
+        ".resourceVersionHeader, "
+        ".dataList-row:first-child .dataList-cell:first-child"
     )
-    if version_heading:
-        version_name = version_heading.get_text(" ", strip=True)
 
-    # If there is a versions list/table, attempt to pull the first row.
-    version_row = soup.select_one(
+    for candidate in version_candidates:
+        parsed = parse_version_name(candidate.get_text(" ", strip=True))
+        if parsed and len(parsed) <= 80:
+            version_name = parsed
+            break
+
+    # Try structured version rows.
+    version_rows = soup.select(
         ".block--resourceVersions .dataList-row, "
-        ".resourceVersions .dataList-row"
+        ".resourceVersions .dataList-row, "
+        "[data-template='xf-resource-version']"
     )
-    if version_row:
-        cells = [c.get_text(" ", strip=True) for c in version_row.select(".dataList-cell")]
-        if cells:
-            version_name = version_name or cells[0]
 
-        raw_downloads = get_stat_value(version_row, "downloads")
-        downloads = parse_int(raw_downloads)
+    target_row = None
+    if version_rows:
+        target_row = version_rows[0]
 
-        raw_released = get_stat_value(version_row, "released")
+    if target_row:
+        raw_released = get_stat_value(target_row, "released")
+        if not raw_released:
+            raw_released = get_stat_value(target_row, "date")
         released_at = parse_datetime_text(raw_released)
 
-        rating_text = version_row.get_text(" ", strip=True)
+        raw_downloads = get_stat_value(target_row, "downloads")
+        downloads = parse_int(raw_downloads)
+
+        row_text = target_row.get_text(" ", strip=True)
         rating_match = re.search(
             r"(\d+(?:\.\d+)?)\s*/\s*5(?:\.0)?[^\d]*(\d+)\s*ratings?",
-            rating_text,
+            row_text,
             flags=re.IGNORECASE,
         )
         if rating_match:
             rating_average = float(rating_match.group(1))
             rating_count = int(rating_match.group(2))
+
+    # Fallback: scan the whole sidebar/page for a version block.
+    if not version_name:
+        text = soup.get_text(" ", strip=True)
+
+        version_match = re.search(
+            r"(?:current|latest)\s+version\s*:?\s*([^\n\r•]+)",
+            text,
+            flags=re.IGNORECASE,
+        )
+        if version_match:
+            version_name = parse_version_name(version_match.group(1))
+
+        released_match = re.search(
+            r"version\s+released\s*:?\s*(.*?)(?:downloads|rating|$)",
+            text,
+            flags=re.IGNORECASE,
+        )
+        if released_match and not released_at:
+            released_at = parse_datetime_text(released_match.group(1))
+
+        download_match = re.search(
+            r"downloads\s*:?\s*([\d,]+)",
+            text,
+            flags=re.IGNORECASE,
+        )
+        if download_match and downloads is None:
+            downloads = parse_int(download_match.group(1))
 
     return {
         "name": version_name,
@@ -262,19 +343,27 @@ def extract_current_version(soup):
 
 def extract_screenshots(soup, page_url):
     urls = []
+    seen = set()
 
-    # Common XenForo attachment/lightbox image selectors.
+    # XenForo image attachments often use .lbLink or bbImage wrappers.
     candidates = soup.select(
         ".bbImage img, "
-        ".lbContainer img, "
+        "a.lbLink img, "
+        ".attachment.image img, "
         ".message-body .bbWrapper img, "
-        ".attachment.image .bbImage img, "
-        ".resourceOverview .bbImage img"
+        ".resourceSidebar img, "
+        ".block-body img, "
+        "article img"
     )
 
-    seen = set()
     for img in candidates:
-        src = img.get("data-src") or img.get("src")
+        # Prefer full-size source from data-src or lazy-load attributes.
+        src = (
+            img.get("data-src")
+            or img.get("data-full-url")
+            or img.get("src")
+        )
+
         if not src:
             continue
 
@@ -282,8 +371,21 @@ def extract_screenshots(soup, page_url):
         if not absolute:
             continue
 
-        # Skip icons/smilies/placeholders.
-        if any(skip in absolute.lower() for skip in ["smiley", "placeholder", "resource_icon"]):
+        lowered = absolute.lower()
+
+        skip_markers = [
+            "smiley",
+            "emoji",
+            "placeholder",
+            "resource_icon",
+            "avatar",
+            "user_banner",
+            "badge",
+            "icon.png",
+            "logo",
+        ]
+
+        if any(marker in lowered for marker in skip_markers):
             continue
 
         if absolute not in seen:
@@ -297,40 +399,103 @@ def extract_videos(soup, page_url):
     videos = []
     seen = set()
 
-    # Embedded YouTube/Vimeo links from bbMedia or plain anchors.
+    def is_video_url(url):
+        if not url:
+            return False
+
+        lowered = url.lower()
+
+        # Exclude channels/users/playlists unless they are actual watch/embed URLs.
+        excluded_fragments = [
+            "youtube.com/user/",
+            "youtube.com/channel/",
+            "youtube.com/c/",
+            "youtube.com/@",
+            "youtube.com/playlist",
+            "vimeo.com/channels/",
+            "vimeo.com/groups/",
+        ]
+
+        if any(fragment in lowered for fragment in excluded_fragments):
+            return False
+
+        return any(
+            marker in lowered
+            for marker in [
+                "youtube.com/watch",
+                "youtu.be/",
+                "youtube.com/embed/",
+                "player.vimeo.com/video/",
+                "vimeo.com/",
+            ]
+        )
+
+    def normalize_youtube_embed(url):
+        """Convert common YouTube formats into a consistent embed URL."""
+        watch_match = re.search(
+            r"(?:youtube\.com/watch\?v=|youtu\.be/)([A-Za-z0-9_-]{6,})",
+            url,
+        )
+        if watch_match:
+            return f"https://www.youtube.com/embed/{watch_match.group(1)}"
+
+        return url
+
     for iframe in soup.select("iframe[src]"):
         src = iframe.get("src")
-        if not src:
-            continue
-
         absolute = normalize_url(page_url, src)
-        if absolute and absolute not in seen:
-            seen.add(absolute)
-            videos.append({"type": "embed", "url": absolute})
 
-    for a in soup.select("a[href]"):
-        href = a.get("href")
-        if not href:
+        if not is_video_url(absolute):
             continue
 
-        lower = href.lower()
-        if not any(site in lower for site in ["youtube.com", "youtu.be", "vimeo.com"]):
-            continue
+        normalized = normalize_youtube_embed(absolute)
 
+        if normalized not in seen:
+            seen.add(normalized)
+            videos.append({
+                "type": "embed",
+                "url": normalized,
+                "original_url": absolute,
+            })
+
+    for anchor in soup.select("a[href]"):
+        href = anchor.get("href")
         absolute = normalize_url(page_url, href)
-        if absolute and absolute not in seen:
-            seen.add(absolute)
-            videos.append({"type": "link", "url": absolute})
+
+        if not is_video_url(absolute):
+            continue
+
+        normalized = normalize_youtube_embed(absolute)
+
+        if normalized not in seen:
+            seen.add(normalized)
+            videos.append({
+                "type": "link",
+                "url": normalized,
+                "original_url": absolute,
+            })
 
     return videos
 
 
 def extract_tags(soup):
     tags = []
-    for a in soup.select(".tagItem, .inlineModTags a, a[href*='/tags/']"):
-        text = a.get_text(strip=True)
-        if text and text not in tags:
-            tags.append(text)
+
+    selectors = [
+        ".tagItem",
+        ".inlineModTags a",
+        ".block--tags a",
+        "a[href*='/tags/']",
+        ".resourceDetails a[href*='tags']",
+    ]
+
+    for selector in selectors:
+        for anchor in soup.select(selector):
+            text = anchor.get_text(strip=True)
+            if text and text.lower() not in {"all tags", "view all"}:
+                if text not in tags:
+                    tags.append(text)
+
     return tags
 
 
@@ -373,7 +538,12 @@ def scrape_detail_page(client, mod_url):
 
 def get_pending_mod_ids(conn, limit):
     """
-    Prioritize mods that have never been enriched, then oldest scraped.
+    Select mods for enrichment or re-verification.
+
+    Priority:
+      1. Never scraped
+      2. Existing records with incomplete/suspicious data
+      3. Oldest detail scrape
     """
     cursor = conn.cursor()
     cursor.execute(
@@ -381,14 +551,32 @@ def get_pending_mod_ids(conn, limit):
         SELECT m.id, m.mod_url
         FROM mods AS m
         LEFT JOIN mod_details AS d ON d.id = m.id
-        WHERE m.mod_url IS NOT NULL AND m.mod_url != ''
+        WHERE
+            m.mod_url IS NOT NULL
+            AND m.mod_url != ''
+            AND (
+                d.scraped_at IS NULL
+                OR julianday('now') - julianday(d.scraped_at) >= ?
+                OR d.first_release_date IS NULL
+                OR d.last_update_date IS NULL
+                OR d.rating_average IS NULL
+                OR d.subscriptions = 0
+            )
         ORDER BY
             CASE WHEN d.scraped_at IS NULL THEN 0 ELSE 1 END,
+            CASE
+                WHEN d.first_release_date IS NULL
+                  OR d.last_update_date IS NULL
+                  OR d.rating_average IS NULL
+                  OR d.subscriptions = 0
+                THEN 0
+                ELSE 1
+            END,
             d.scraped_at ASC,
             m.downloads DESC
         LIMIT ?
         """,
-        (limit,),
+        (float(DETAIL_REFRESH_DAYS), limit),
     )
     return cursor.fetchall()
 
@@ -399,10 +587,11 @@ def main():
         return
 
     conn = sqlite3.connect(REPO_DB_PATH)
+    conn.execute("PRAGMA busy_timeout = 30000")
     init_detail_table(conn)
 
     pending = get_pending_mod_ids(conn, DETAIL_LIMIT)
-    print(f"Found {len(pending)} mods to enrich.")
+    print(f"Found {len(pending)} mods to enrich or re-verify.")
 
     success = 0
     failed = 0
