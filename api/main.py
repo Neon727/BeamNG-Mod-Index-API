@@ -290,27 +290,96 @@ def verify_admin(credentials: HTTPBasicCredentials = Depends(security)):
 
 @app.get("/dev", response_class=HTMLResponse, include_in_schema=False)
 def dev_dashboard(username: str = Depends(verify_admin)):
-    with get_pg_connection() as conn:
-        keys = conn.execute("SELECT * FROM api_keys ORDER BY created_at DESC").fetchall()
-        limits = conn.execute("SELECT * FROM rate_limits").fetchall()
+    # 1. Fetch API Keys & Rate Limits from Neon
+    with get_pg_connection() as pg_conn:
+        keys = pg_conn.execute("SELECT * FROM api_keys ORDER BY created_at DESC").fetchall()
+        limits = pg_conn.execute("SELECT * FROM rate_limits").fetchall()
         
     limit_map = {row["bucket_key"]: row["request_count"] for row in limits}
 
-    html = """
+    # 2. Fetch Database Stats from SQLite
+    db_conn = get_db()
+    try:
+        cursor = db_conn.cursor()
+        
+        # Total mods in the main list
+        cursor.execute("SELECT COUNT(*) FROM mods")
+        total_mods = cursor.fetchone()[0]
+        
+        # Total mods that have details
+        cursor.execute("SELECT COUNT(*) FROM mod_details")
+        total_enriched = cursor.fetchone()[0]
+        
+        # Mods missing details (Tier 0 Backlog)
+        cursor.execute("""
+            SELECT COUNT(*) FROM mods m 
+            LEFT JOIN mod_details d ON m.id = d.id 
+            WHERE d.id IS NULL
+        """)
+        backlog = cursor.fetchone()[0]
+        
+        # Calculate percentage
+        percent_enriched = (total_enriched / total_mods * 100) if total_mods > 0 else 0
+        
+    finally:
+        db_conn.close()
+
+    # 3. Generate HTML
+    html = f"""
     <html><head><title>API Dashboard</title>
     <style>
-        body { font-family: system-ui, -apple-system, sans-serif; background: #121212; color: #e0e0e0; padding: 2rem; }
-        table { width: 100%; border-collapse: collapse; margin-top: 20px; background: #1e1e1e; border-radius: 8px; overflow: hidden; }
-        th, td { padding: 12px 16px; text-align: left; border-bottom: 1px solid #333; }
-        th { background: #252525; font-weight: 600; color: #a0a0a0; }
-        tr:hover { background: #2a2a2a; }
-        .active { color: #4caf50; font-weight: bold; }
-        .revoked { color: #f44336; font-weight: bold; text-decoration: line-through; }
-        .btn { background: #d32f2f; color: white; border: none; padding: 6px 12px; cursor: pointer; border-radius: 4px; font-weight: bold; }
-        .btn:hover { background: #b71c1c; }
-        .btn-disabled { background: #333; color: #666; cursor: not-allowed; }
+        body {{ font-family: system-ui, -apple-system, sans-serif; background: #121212; color: #e0e0e0; padding: 2rem; }}
+        
+        /* Stats Section */
+        .stats-container {{ display: flex; gap: 20px; margin-bottom: 30px; }}
+        .stat-card {{ background: #1e1e1e; padding: 20px; border-radius: 8px; flex: 1; border: 1px solid #333; }}
+        .stat-title {{ color: #a0a0a0; font-size: 0.9rem; margin-bottom: 5px; }}
+        .stat-value {{ font-size: 1.8rem; font-weight: bold; color: #fff; }}
+        .progress-container {{ background: #1e1e1e; padding: 20px; border-radius: 8px; margin-bottom: 30px; border: 1px solid #333; }}
+        .progress-bar-bg {{ background: #333; height: 20px; border-radius: 10px; overflow: hidden; margin-top: 10px; }}
+        .progress-bar-fill {{ background: #4caf50; height: 100%; width: {percent_enriched}%; transition: width 0.5s ease; }}
+        
+        /* API Keys Table */
+        table {{ width: 100%; border-collapse: collapse; margin-top: 20px; background: #1e1e1e; border-radius: 8px; overflow: hidden; }}
+        th, td {{ padding: 12px 16px; text-align: left; border-bottom: 1px solid #333; }}
+        th {{ background: #252525; font-weight: 600; color: #a0a0a0; }}
+        tr:hover {{ background: #2a2a2a; }}
+        .active {{ color: #4caf50; font-weight: bold; }}
+        .revoked {{ color: #f44336; font-weight: bold; text-decoration: line-through; }}
+        .btn {{ background: #d32f2f; color: white; border: none; padding: 6px 12px; cursor: pointer; border-radius: 4px; font-weight: bold; }}
+        .btn:hover {{ background: #b71c1c; }}
+        .btn-disabled {{ background: #333; color: #666; cursor: not-allowed; }}
     </style></head><body>
+    
     <h1>🛠️ Developer Dashboard</h1>
+    
+    <h2>📊 Database Progress</h2>
+    <div class="stats-container">
+        <div class="stat-card">
+            <div class="stat-title">Total Mods Indexed</div>
+            <div class="stat-value">{total_mods:,}</div>
+        </div>
+        <div class="stat-card">
+            <div class="stat-title">Mods Enriched (Details)</div>
+            <div class="stat-value" style="color: #4caf50;">{total_enriched:,}</div>
+        </div>
+        <div class="stat-card">
+            <div class="stat-title">Tier 0 Backlog (Needs Details)</div>
+            <div class="stat-value" style="color: #f44336;">{backlog:,}</div>
+        </div>
+    </div>
+    
+    <div class="progress-container">
+        <div style="display: flex; justify-content: space-between;">
+            <span>Enrichment Progress</span>
+            <span>{percent_enriched:.1f}%</span>
+        </div>
+        <div class="progress-bar-bg">
+            <div class="progress-bar-fill"></div>
+        </div>
+    </div>
+
+    <h2>🔑 API Keys</h2>
     <p>Live database view. API keys are securely hashed.</p>
     <table>
         <tr><th>Label</th><th>Key Hash (Short)</th><th>Created</th><th>Current Limit Usage</th><th>Status</th><th>Action</th></tr>
@@ -346,7 +415,6 @@ def dev_dashboard(username: str = Depends(verify_admin)):
 
     html += "</table></body></html>"
     return html
-
 
 @app.post("/dev/revoke", include_in_schema=False)
 def revoke_key(key_hash: str = Form(...), username: str = Depends(verify_admin)):
