@@ -609,7 +609,7 @@ def mod_carousel():
     <head>
         <meta charset="UTF-8">
         <meta name="viewport" content="width=device-width, initial-scale=1.0">
-        <title>BeamNG Top Mods</title>
+        <title>Newest BeamNG Mods</title>
         <style>
             body {
                 background: radial-gradient(circle at center, #1e1e1e 0%, #0a0a0a 100%);
@@ -639,23 +639,45 @@ def mod_carousel():
                 background: #111;
                 overflow: hidden;
             }
+            /* Gradient overlay so text is readable even if the image is bright */
+            .image-container::after {
+                content: '';
+                position: absolute;
+                bottom: 0;
+                left: 0;
+                right: 0;
+                height: 50%;
+                background: linear-gradient(to top, rgba(30, 30, 30, 1) 0%, rgba(30, 30, 30, 0) 100%);
+                pointer-events: none;
+                z-index: 2;
+            }
             .mod-image {
                 width: 100%;
                 height: 100%;
                 object-fit: cover;
                 opacity: 0;
-                transition: opacity 0.3s ease, filter 0.3s ease;
+                transition: opacity 0.4s ease, filter 0.4s ease;
+                z-index: 1;
             }
             .mod-image.loading {
                 opacity: 0.6;
-                filter: blur(15px) brightness(0.7);
+                filter: blur(15px) brightness(0.6);
             }
             .mod-image.loaded {
                 opacity: 1;
                 filter: blur(0px) brightness(1);
             }
+            /* Fallback for mods with no screenshots: keep it slightly blurred so it looks cinematic */
+            .mod-image.thumbnail-mode {
+                opacity: 1;
+                filter: blur(3px) brightness(0.7); 
+                transform: scale(1.1); /* Slight zoom to hide blur edges */
+            }
             .mod-info {
                 padding: 24px;
+                position: relative;
+                z-index: 3;
+                margin-top: -20px; /* Pulls text slightly over the gradient */
             }
             .mod-title {
                 font-size: 1.4rem;
@@ -720,7 +742,6 @@ def mod_carousel():
 
         <div class="carousel-card" id="carousel" style="display: none;">
             <div class="image-container">
-                <!-- Added referrerpolicy to bypass BeamNG's hotlink protection -->
                 <img id="mod-image" class="mod-image" src="" alt="Mod Image" referrerpolicy="no-referrer">
             </div>
             <div class="mod-info">
@@ -745,7 +766,8 @@ def mod_carousel():
 
             async function fetchMods() {
                 try {
-                    const response = await fetch('/mods?limit=20&sort=downloads');
+                    // CHANGED: Fetching newest mods instead of most downloaded
+                    const response = await fetch('/mods?limit=20&sort=newest');
                     const data = await response.json();
                     mods = data.data;
                     
@@ -762,7 +784,7 @@ def mod_carousel():
                 const imgEl = document.getElementById('mod-image');
                 const detailsDiv = document.getElementById('mod-details');
                 
-                // Reset image to a blurred state using the thumbnail as a quick placeholder
+                // Reset image to blurred thumbnail placeholder
                 imgEl.className = 'mod-image loading';
                 imgEl.src = mod.image_url; 
 
@@ -778,14 +800,23 @@ def mod_carousel():
                     const res = await fetch(`/mods/${mod.id}`);
                     const fullMod = await res.json();
                     
-                    let targetImage = mod.image_url; // Default to thumbnail
+                    let hasHighRes = false;
 
                     if (fullMod.details) {
                         const d = fullMod.details;
                         
-                        // Grab the first high-res screenshot if it exists
+                        // Check if the author actually uploaded screenshots
                         if (d.screenshots && Array.isArray(d.screenshots) && d.screenshots.length > 0) {
-                            targetImage = d.screenshots[0]; // Changed to [0] for consistency
+                            hasHighRes = true;
+                            const targetImage = d.screenshots[0]; 
+                            
+                            // Preload the high-res image
+                            const hiResImage = new Image();
+                            hiResImage.src = targetImage;
+                            hiResImage.onload = () => {
+                                imgEl.src = targetImage;
+                                imgEl.className = 'mod-image loaded'; 
+                            };
                         }
 
                         // Populate details text
@@ -802,24 +833,19 @@ def mod_carousel():
                                 ${version} ${d.first_release_date ? `• Released: ${d.first_release_date.split('T')[0]}` : ''}
                             </div>
                         `;
+                    } else {
+                         detailsDiv.innerHTML = '<div class="loading-text">No extra details indexed yet.</div>';
                     }
 
-                    // Preload the high-res image. Once it downloads, snap it in!
-                    const hiResImage = new Image();
-                    hiResImage.src = targetImage;
-                    
-                    hiResImage.onload = () => {
-                        imgEl.src = targetImage;
-                        imgEl.className = 'mod-image loaded'; 
-                    };
-                    
-                    // If the screenshot fails to load, just unblur the thumbnail
-                    hiResImage.onerror = () => {
-                        imgEl.className = 'mod-image loaded';
-                    };
+                    // If the mod has no screenshots, keep it in cinematic thumbnail mode
+                    if (!hasHighRes) {
+                        setTimeout(() => {
+                            imgEl.className = 'mod-image thumbnail-mode';
+                        }, 300); 
+                    }
 
                 } catch (e) {
-                    imgEl.className = 'mod-image loaded';
+                    imgEl.className = 'mod-image thumbnail-mode';
                     detailsDiv.innerHTML = '<div class="loading-text">Failed to load details.</div>';
                 }
             }
