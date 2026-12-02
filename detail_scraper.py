@@ -21,6 +21,14 @@ DETAIL_REFRESH_DAYS = int(os.getenv("DETAIL_REFRESH_DAYS", "30"))
 # Delay between requests in seconds. Keep this polite.
 REQUEST_DELAY_SECONDS = float(os.getenv("REQUEST_DELAY_SECONDS", "2.0"))
 
+# Set RESCRAPE_ALL=1 (workflow_dispatch input or env) to force a full
+# one-time rebuild of every detail row with the current extraction logic.
+# The flag is cleared from the database after it is used once.
+RESCRAPE_ALL = os.getenv("RESCRAPE_ALL", "").strip().lower() in {"1", "true", "yes"}
+
+BEAMNG_BASE = "https://www.beamng.com/"
+BEAMNG_ORIGIN = "https://www.beamng.com"
+
 HEADERS = {
     "User-Agent": (
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
@@ -31,6 +39,15 @@ HEADERS = {
 
 
 def init_detail_table(conn):
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS scraper_meta (
+            key TEXT PRIMARY KEY,
+            value TEXT
+        )
+        """
+    )
+
     conn.execute(
         """
         CREATE TABLE IF NOT EXISTS mod_details (
@@ -57,9 +74,80 @@ def init_detail_table(conn):
     conn.commit()
 
 
-def normalize_url(base_url, href):
+def apply_rescrape_flag(conn):
+    """
+    If RESCRAPE_ALL=1 was passed and hasn't been applied yet, wipe
+    scraped_at so every mod becomes pending again. A marker in
+    scraper_meta ensures the rebuild happens exactly once even if the
+    workflow is re-run with the env var still set.
+    """
+    if not RESCRAPE_ALL:
+        return
+
+    row = conn.execute(
+        "SELECT value FROM scraper_meta WHERE key = 'last_full_rescrape'"
+    ).fetchone()
+
+    already_done = row and row[0] == "applied"
+    if already_done:
+        print("Full re-scrape already applied previously; skipping.")
+        return
+
+    conn.execute("UPDATE mod_details SET scraped_at = NULL")
+    conn.execute(
+        """
+        INSERT INTO scraper_meta (key, value)
+        VALUES ('last_full_rescrape', 'applied')
+        ON CONFLICT(key) DO UPDATE SET value = 'applied'
+        """
+    )
+    conn.commit()
+    print("Applied one-time full re-scrape flag (scraped_at reset).")
+
+
+def normalize_mod_url(href):
     if not href:
         return None
+
+    href = str(href).strip()
+
+    if href.startswith("//"):
+        href = "https:" + href
+
+    if not href.lower().startswith(("http://", "https://")):
+        href = urljoin(BEAMNG_BASE, href)
+
+    return href
+
+
+def absolutize_from_origin(base_url, href):
+    """Resolve against the site origin so '/data/...' style paths don't
+    get glued onto /resources/xxx/ URLs."""
+    if not href:
+        return None
+
+    href = str(href).strip().replace("\\/", "/")
+
+    # Protocol-relative
+    if href.startswith("//"):
+        return "https:" + href
+
+    # Force anything containing /data/attachments/ to be origin-rooted,
+    # even if it arrived page-relative (e.g. "data/attachments/...").
+    attach = re.search(r"(?:^|[^a-z])/?(?:data/attachments/)", href, flags=re.IGNORECASE)
+    if attach and "beamng.com" not in href.lower():
+        path = href[attach.start():].lstrip("/")
+        return f"{BEAMNG_ORIGIN}/{path}"
+
+    # Root-relative -> anchor to origin, not the current page path
+    if href.startswith("/"):
+        return BEAMNG_ORIGIN + href
+
+    # Already absolute
+    if re.match(r"^https?://", href, flags=re.IGNORECASE):
+        return href
+
+    # Genuinely relative to the page
     return urljoin(base_url, href)
 
 
@@ -68,13 +156,6 @@ def parse_int(value):
         return None
     digits = re.sub(r"[^\d]", "", str(value))
     return int(digits) if digits else None
-
-
-def parse_float(value):
-    if value is None:
-        return None
-    match = re.search(r"\d+(?:\.\d+)?", str(value))
-    return float(match.group(0)) if match else None
 
 
 def clean_text(value):
@@ -127,15 +208,15 @@ def parse_datetime_text(text):
     return None
 
 
-def get_stat_value(soup, label_fragment):
+def get_stat_value(scope, label_fragment):
     """
-    Extract a stat from the resource details list.
-    Example pattern:
+    Extract a stat from a resource details list within `scope` (the soup
+    or any element). Example pattern:
       <dt>Downloads</dt><dd>86,393</dd>
     """
     label_fragment = label_fragment.lower()
 
-    for dt in soup.select("dt"):
+    for dt in scope.select("dt"):
         label = dt.get_text(" ", strip=True).lower()
         if label_fragment in label:
             dd = dt.find_next_sibling("dd")
@@ -213,11 +294,12 @@ def extract_overall_rating(soup):
     Handles patterns like:
       All-time ratings: 4.8 (56)
       Rating: 4.8 / 5.0 · 56 ratings
+      4.73065/5, 323 ratings
     """
     text = soup.get_text(" ", strip=True)
 
     all_time_match = re.search(
-        r"all-time ratings?\s*:?\s*(\d+(?:\.\d+)?)\s*(?:/\s*5(?:\.0)?)?\s*\((\d+)\)",
+        r"all-time ratings?\s*:?\s*(?:\d\s*)*?(\d+(?:\.\d+)?)\s*/\s*5(?:\.0)?[^\d]*(\d+)\s*ratings?",
         text,
         flags=re.IGNORECASE,
     )
@@ -225,7 +307,7 @@ def extract_overall_rating(soup):
         return float(all_time_match.group(1)), int(all_time_match.group(2))
 
     generic_match = re.search(
-        r"rating[s]?\s*:?\s*(\d+(?:\.\d+)?)\s*/\s*5(?:\.0)?[^\d]*(\d+)\s*ratings?",
+        r"(\d+(?:\.\d+)?)\s*/\s*5(?:\.0)?\s*,\s*(\d+)\s*ratings?",
         text,
         flags=re.IGNORECASE,
     )
@@ -242,13 +324,25 @@ def parse_version_name(text):
     text = clean_text(text)
 
     # Match things like:
-    # v1.1, Version 1.1, 1.1, Beta 3
+    # v1.1, Version 1.1, 1.1, 2021.12.29, 1.5 RELEASE
     match = re.search(
         r"(?:version\s*)?[vV]?\s*(\d+(?:\.\d+){0,3}(?:[-_][A-Za-z0-9]+)?)",
         text,
     )
     if match:
-        return match.group(1)
+        version = match.group(1)
+
+        # Preserve trailing labels like "1.5 RELEASE" if present.
+        suffix_match = re.search(
+            r"(\d+(?:\.\d+){0,3})\s+([A-Z][A-Za-z]+(?:\s+[A-Z][A-Za-z]+)?)\s*$",
+            text,
+        )
+        if suffix_match and len(suffix_match.group(2)) <= 30:
+            candidate = f"{suffix_match.group(1)} {suffix_match.group(2)}"
+            if candidate.lower() not in {"released", "download now"}:
+                return candidate
+
+        return version
 
     return text
 
@@ -260,19 +354,21 @@ def extract_current_version(soup):
     rating_average = None
     rating_count = None
 
-    # Look for a visible version heading/tab.
+    # Look for a visible version heading/tab, e.g. "Version 1.5".
     version_candidates = soup.select(
         ".tabs-tab.is-active, "
         ".block--resourceVersions .block-container h3, "
         ".resourceVersionHeader, "
-        ".dataList-row:first-child .dataList-cell:first-child"
+        "h2, h3, h4"
     )
 
     for candidate in version_candidates:
-        parsed = parse_version_name(candidate.get_text(" ", strip=True))
-        if parsed and len(parsed) <= 80:
-            version_name = parsed
-            break
+        text = candidate.get_text(" ", strip=True)
+        if re.match(r"^\s*(?:current\s+|latest\s+)?version\b", text, flags=re.IGNORECASE):
+            parsed = parse_version_name(text)
+            if parsed and len(parsed) <= 80:
+                version_name = parsed
+                break
 
     # Try structured version rows.
     version_rows = soup.select(
@@ -304,10 +400,10 @@ def extract_current_version(soup):
             rating_average = float(rating_match.group(1))
             rating_count = int(rating_match.group(2))
 
-    # Fallback: scan the whole sidebar/page for a version block.
-    if not version_name:
-        text = soup.get_text(" ", strip=True)
+    # Fallback: scan the whole page text for a version block.
+    text = soup.get_text(" ", strip=True)
 
+    if not version_name:
         version_match = re.search(
             r"(?:current|latest)\s+version\s*:?\s*([^\n\r•]+)",
             text,
@@ -316,21 +412,36 @@ def extract_current_version(soup):
         if version_match:
             version_name = parse_version_name(version_match.group(1))
 
+    # "Released: Apr 27, 2025" near the version section
+    if not released_at:
         released_match = re.search(
-            r"version\s+released\s*:?\s*(.*?)(?:downloads|rating|$)",
+            r"released\s*:?\s*([A-Z][a-z]{2,8}\s+\d{1,2},\s*\d{4})",
             text,
             flags=re.IGNORECASE,
         )
-        if released_match and not released_at:
+        if released_match:
             released_at = parse_datetime_text(released_match.group(1))
 
+    # "Downloads: 18,259" appearing after the version/released section
+    if downloads is None:
         download_match = re.search(
-            r"downloads\s*:?\s*([\d,]+)",
+            r"released\s*:?\s*[A-Z][a-z]{2,8}\s+\d{1,2},\s*\d{4}\s*downloads\s*:?\s*([\d,]+)",
             text,
             flags=re.IGNORECASE,
         )
-        if download_match and downloads is None:
+        if download_match:
             downloads = parse_int(download_match.group(1))
+
+    # "Version Rating: 4.5/5, 69 ratings"
+    if rating_average is None or rating_count is None:
+        vr_match = re.search(
+            r"version\s+rating\s*:?\s*(?:\d\s*)*?(\d+(?:\.\d+)?)\s*/\s*5(?:\.0)?\s*,?\s*(\d+)\s*ratings?",
+            text,
+            flags=re.IGNORECASE,
+        )
+        if vr_match:
+            rating_average = float(vr_match.group(1))
+            rating_count = int(vr_match.group(2))
 
     return {
         "name": version_name,
@@ -364,10 +475,7 @@ def extract_screenshots(soup, page_url):
             or img.get("src")
         )
 
-        if not src:
-            continue
-
-        absolute = normalize_url(page_url, src)
+        absolute = absolutize_from_origin(page_url, src)
         if not absolute:
             continue
 
@@ -388,6 +496,10 @@ def extract_screenshots(soup, page_url):
         if any(marker in lowered for marker in skip_markers):
             continue
 
+        # Only keep actual attachment images.
+        if "/data/attachments/" not in lowered:
+            continue
+
         if absolute not in seen:
             seen.add(absolute)
             urls.append(absolute)
@@ -399,108 +511,131 @@ def extract_videos(soup, page_url):
     videos = []
     seen = set()
 
-    def is_video_url(url):
+    def add(url, kind):
         if not url:
-            return False
+            return
 
-        lowered = url.lower()
-
-        # Exclude channels/users/playlists unless they are actual watch/embed URLs.
-        excluded_fragments = [
-            "youtube.com/user/",
-            "youtube.com/channel/",
-            "youtube.com/c/",
-            "youtube.com/@",
-            "youtube.com/playlist",
-            "vimeo.com/channels/",
-            "vimeo.com/groups/",
-        ]
-
-        if any(fragment in lowered for fragment in excluded_fragments):
-            return False
-
-        return any(
-            marker in lowered
-            for marker in [
-                "youtube.com/watch",
-                "youtu.be/",
-                "youtube.com/embed/",
-                "player.vimeo.com/video/",
-                "vimeo.com/",
-            ]
-        )
-
-    def normalize_youtube_embed(url):
-        """Convert common YouTube formats into a consistent embed URL."""
-        watch_match = re.search(
-            r"(?:youtube\.com/watch\?v=|youtu\.be/)([A-Za-z0-9_-]{6,})",
+        yt = re.search(
+            r"(?:youtube\.com/watch\?(?:[^\"'&\s]*&)??v=|youtu\.be/|youtube\.com/embed/|youtube\.com/v/)([A-Za-z0-9_-]{6,})",
             url,
         )
-        if watch_match:
-            return f"https://www.youtube.com/embed/{watch_match.group(1)}"
+        vimeo = re.search(
+            r"(?:player\.vimeo\.com/video/|vimeo\.com/)(\d{6,})",
+            url,
+        )
 
-        return url
+        if yt:
+            canonical = f"https://www.youtube.com/embed/{yt.group(1)}"
+        elif vimeo:
+            canonical = f"https://player.vimeo.com/video/{vimeo.group(1)}"
+        else:
+            return
 
-    for iframe in soup.select("iframe[src]"):
-        src = iframe.get("src")
-        absolute = normalize_url(page_url, src)
+        if canonical not in seen:
+            seen.add(canonical)
+            videos.append({"type": kind, "url": canonical})
 
-        if not is_video_url(absolute):
-            continue
+    # 1) Actual iframes (server-rendered embeds)
+    for iframe in soup.select("iframe[src], iframe[data-src]"):
+        src = iframe.get("src") or iframe.get("data-src")
+        add(absolutize_from_origin(page_url, src), "embed")
 
-        normalized = normalize_youtube_embed(absolute)
-
-        if normalized not in seen:
-            seen.add(normalized)
-            videos.append({
-                "type": "embed",
-                "url": normalized,
-                "original_url": absolute,
-            })
-
+    # 2) Links pointing at watch/youtu.be URLs (skip channel/playlist links)
     for anchor in soup.select("a[href]"):
-        href = anchor.get("href")
-        absolute = normalize_url(page_url, href)
-
-        if not is_video_url(absolute):
+        href = anchor.get("href") or ""
+        lowered = href.lower()
+        if any(x in lowered for x in ("user/", "/channel/", "/c/", "playlist")):
             continue
+        add(href, "link")
 
-        normalized = normalize_youtube_embed(absolute)
+    # 3) Regex-scan the whole HTML for video IDs hidden inside bbMedia
+    #    wrapper attributes, JSON blobs, or escaped URLs.
+    html = str(soup)
 
-        if normalized not in seen:
-            seen.add(normalized)
-            videos.append({
-                "type": "link",
-                "url": normalized,
-                "original_url": absolute,
-            })
+    for match in re.finditer(
+        r"(?:youtube\.com/(?:watch\?(?:[^\"'&\\\s]*&)?)?v=|youtu\.be/|youtube\.com/embed/|youtube\.com/v/)([A-Za-z0-9_-]{6,})",
+        html,
+        flags=re.IGNORECASE,
+    ):
+        add(f"https://www.youtube.com/watch?v={match.group(1)}", "embed")
+
+    for match in re.finditer(
+        r"(?:player\.vimeo\.com/video/|vimeo\.com/)(\d{6,})",
+        html,
+    ):
+        add(f"https://player.vimeo.com/video/{match.group(1)}", "embed")
 
     return videos
+
+
+TAG_STOPWORDS = {
+    "tags", "all tags", "view all", "watch this resource",
+    "subscribe", "view ingame", "overview", "updates", "reviews",
+    "discussion", "version history", "information", "read more",
+    "report", "share this resource", "discuss this resource",
+}
+
+
+def _add_tag(tags, anchor):
+    text = clean_text(anchor.get_text(strip=True))
+    if not text:
+        return
+    if len(text) > 40 or len(text.split()) > 3:
+        return
+    if text.lower() in TAG_STOPWORDS:
+        return
+
+    # Hard gate: only accept links that actually point to the tag route.
+    # Kills "Subscribe", "Updates (7)", usernames, review titles, etc.
+    href = (anchor.get("href") or "").lower().replace("\\/", "/")
+    if "tag" not in href:
+        return
+
+    if text not in tags:
+        tags.append(text)
 
 
 def extract_tags(soup):
     tags = []
 
-    selectors = [
-        ".tagItem",
-        ".inlineModTags a",
-        ".block--tags a",
-        "a[href*='/tags/']",
-        ".resourceDetails a[href*='tags']",
-    ]
+    # --- Strategy A: anchored on the literal "Tags:" label ---
+    label = None
+    for el in soup.find_all(string=re.compile(r"^\s*Tags\s*:?\s*$", re.IGNORECASE)):
+        label = el.parent
+        break
 
-    for selector in selectors:
-        for anchor in soup.select(selector):
-            text = anchor.get_text(strip=True)
-            if text and text.lower() not in {"all tags", "view all"}:
-                if text not in tags:
-                    tags.append(text)
+    if label is not None:
+        container = (
+            label.find_parent(["div", "ul", "span", "section", "aside", "p", "li"])
+            or label.parent
+        )
+        if container is not None:
+            for anchor in container.select("a[href]"):
+                _add_tag(tags, anchor)
+
+    # --- Strategy B: broadened attribute/href selectors as fallback ---
+    if not tags:
+        selectors = [
+            ".tagItem",
+            "a.tagItem",
+            ".block--tags a",
+            ".block--resourceTags a",
+            "a[href*='tags']",   # catches /tags/, ?tags/, &tags/, etc.
+            "a[href*='tag=']",
+        ]
+        for selector in selectors:
+            for anchor in soup.select(selector):
+                _add_tag(tags, anchor)
 
     return tags
 
 
 def scrape_detail_page(client, mod_url):
-    response = client.get(mod_url)
+    normalized_url = normalize_mod_url(mod_url)
+    if not normalized_url:
+        raise ValueError(f"Invalid mod URL: {mod_url!r}")
+
+    response = client.get(normalized_url)
     response.raise_for_status()
 
     soup = BeautifulSoup(response.text, "html.parser")
@@ -541,7 +676,7 @@ def get_pending_mod_ids(conn, limit):
     Select mods for enrichment or re-verification.
 
     Priority:
-      1. Never scraped
+      1. Never scraped (or reset by the re-scrape flag)
       2. Existing records with incomplete/suspicious data
       3. Oldest detail scrape
     """
@@ -555,12 +690,18 @@ def get_pending_mod_ids(conn, limit):
             m.mod_url IS NOT NULL
             AND m.mod_url != ''
             AND (
+                m.mod_url LIKE 'https://www.beamng.com/resources/%'
+                OR m.mod_url LIKE 'https://beamng.com/resources/%'
+            )
+            AND (
                 d.scraped_at IS NULL
                 OR julianday('now') - julianday(d.scraped_at) >= ?
                 OR d.first_release_date IS NULL
                 OR d.last_update_date IS NULL
                 OR d.rating_average IS NULL
                 OR d.subscriptions = 0
+                OR d.tags_json IN ('[]', 'null')
+                OR d.current_version_name IS NULL
             )
         ORDER BY
             CASE WHEN d.scraped_at IS NULL THEN 0 ELSE 1 END,
@@ -569,6 +710,8 @@ def get_pending_mod_ids(conn, limit):
                   OR d.last_update_date IS NULL
                   OR d.rating_average IS NULL
                   OR d.subscriptions = 0
+                  OR d.tags_json IN ('[]', 'null')
+                  OR d.current_version_name IS NULL
                 THEN 0
                 ELSE 1
             END,
@@ -589,6 +732,7 @@ def main():
     conn = sqlite3.connect(REPO_DB_PATH)
     conn.execute("PRAGMA busy_timeout = 30000")
     init_detail_table(conn)
+    apply_rescrape_flag(conn)
 
     pending = get_pending_mod_ids(conn, DETAIL_LIMIT)
     print(f"Found {len(pending)} mods to enrich or re-verify.")
