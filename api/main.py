@@ -601,6 +601,216 @@ async def search_mods(request: Request, q: str = Query(..., min_length=1)):
         headers=rate_limit_headers(request.state.limit, request.state.reset_at),
     )
 
+@app.get("/carousel", response_class=HTMLResponse, include_in_schema=False)
+def mod_carousel():
+    return """
+    <!DOCTYPE html>
+    <html lang="en">
+    <head>
+        <meta charset="UTF-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1.0">
+        <title>BeamNG Top Mods</title>
+        <style>
+            body {
+                background-color: #121212;
+                color: #ffffff;
+                font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+                display: flex;
+                flex-direction: column;
+                align-items: center;
+                justify-content: center;
+                min-height: 100vh;
+                margin: 0;
+            }
+            .carousel-container {
+                width: 380px;
+                background: #1e1e1e;
+                border-radius: 12px;
+                box-shadow: 0 10px 30px rgba(0,0,0,0.5);
+                overflow: hidden;
+                transition: transform 0.3s ease;
+                margin-top: 20px;
+            }
+            .carousel-container:hover {
+                transform: translateY(-5px);
+            }
+            .mod-image {
+                width: 100%;
+                height: 220px;
+                object-fit: cover;
+                background: #2a2a2a;
+            }
+            .mod-info {
+                padding: 20px;
+            }
+            .mod-title {
+                font-size: 1.3rem;
+                font-weight: bold;
+                margin: 0 0 5px 0;
+                white-space: nowrap;
+                overflow: hidden;
+                text-overflow: ellipsis;
+            }
+            .mod-author {
+                color: #a0a0a0;
+                font-size: 0.95rem;
+                margin-bottom: 15px;
+            }
+            .mod-stats {
+                display: flex;
+                justify-content: space-between;
+                align-items: center;
+                font-size: 0.9rem;
+                color: #4caf50;
+                font-weight: bold;
+                margin-bottom: 10px;
+            }
+            .mod-details {
+                background: #252525;
+                padding: 12px;
+                border-radius: 8px;
+                font-size: 0.85rem;
+                color: #ccc;
+                margin-bottom: 15px;
+                line-height: 1.5;
+            }
+            .mod-link {
+                display: block;
+                text-align: center;
+                background: #d32f2f;
+                color: white;
+                text-decoration: none;
+                padding: 12px;
+                border-radius: 6px;
+                font-weight: bold;
+                transition: background 0.2s;
+            }
+            .mod-link:hover { background: #b71c1c; }
+            .controls {
+                display: flex;
+                gap: 20px;
+                margin-top: 25px;
+            }
+            button {
+                background: #333;
+                color: white;
+                border: none;
+                padding: 10px 25px;
+                border-radius: 6px;
+                cursor: pointer;
+                font-size: 1rem;
+                transition: background 0.2s;
+            }
+            button:hover { background: #555; }
+            button:disabled { background: #1e1e1e; color: #555; cursor: not-allowed; }
+        </style>
+    </head>
+    <body>
+
+        <h1 id="header">Loading Top Mods...</h1>
+        
+        <div class="carousel-container" id="carousel" style="display: none;">
+            <!-- The JS inserts the API's image_url here. The onerror is just a fallback. -->
+            <img id="mod-image" class="mod-image" src="" alt="Mod Image" onerror="this.src='https://www.beamng.com/styles/uix/xenresource/resource_icon.png'">
+            <div class="mod-info">
+                <div class="mod-title" id="mod-title">Title</div>
+                <div class="mod-author" id="mod-author">by Author</div>
+                <div class="mod-stats">
+                    <span id="mod-category">Category</span>
+                    <span id="mod-downloads">0 Downloads</span>
+                </div>
+                
+                <!-- NEW: This will fetch from /mods/{id} to show off your details table -->
+                <div class="mod-details" id="mod-details">
+                    Loading extra details...
+                </div>
+
+                <a href="#" id="mod-link" class="mod-link" target="_blank">View on BeamNG</a>
+            </div>
+        </div>
+
+        <div class="controls" id="controls" style="display: none;">
+            <button id="prev-btn" onclick="changeMod(-1)">← Prev</button>
+            <button id="next-btn" onclick="changeMod(1)">Next →</button>
+        </div>
+
+        <script>
+            let mods = [];
+            let currentIndex = 0;
+
+            async function fetchMods() {
+                try {
+                    // Fetch top 50 most downloaded mods from your API
+                    const response = await fetch('/mods?limit=50&sort=downloads');
+                    const data = await response.json();
+                    mods = data.data;
+                    
+                    if (mods.length > 0) {
+                        document.getElementById('header').innerText = "Top Downloaded Mods";
+                        document.getElementById('carousel').style.display = 'block';
+                        document.getElementById('controls').style.display = 'flex';
+                        updateCarousel();
+                    }
+                } catch (error) {
+                    document.getElementById('header').innerText = "Error loading API.";
+                }
+            }
+
+            async function updateCarousel() {
+                const mod = mods[currentIndex];
+                
+                // Base info from /mods
+                document.getElementById('mod-image').src = mod.image_url;
+                document.getElementById('mod-title').innerText = mod.title;
+                document.getElementById('mod-author').innerText = "by " + mod.author;
+                document.getElementById('mod-category').innerText = mod.category.toUpperCase();
+                document.getElementById('mod-downloads').innerText = mod.downloads.toLocaleString() + " Downloads";
+                document.getElementById('mod-link').href = mod.mod_url;
+
+                // Disable buttons if at ends
+                document.getElementById('prev-btn').disabled = (currentIndex === 0);
+                document.getElementById('next-btn').disabled = (currentIndex === mods.length - 1);
+
+                // Fetch the heavy details from /mods/{id}
+                const detailsDiv = document.getElementById('mod-details');
+                detailsDiv.innerHTML = "⏳ Fetching details...";
+                
+                try {
+                    const res = await fetch(`/mods/${mod.id}`);
+                    const fullMod = await res.json();
+                    
+                    if (fullMod.details) {
+                        const d = fullMod.details;
+                        const rating = d.rating_average ? `⭐ ${d.rating_average} (${d.rating_count} votes)` : "⭐ Unrated";
+                        const subs = d.subscriptions ? `👥 ${d.subscriptions.toLocaleString()} Subs` : "👥 0 Subs";
+                        const version = d.current_version_name ? `📦 v${d.current_version_name}` : "";
+                        
+                        detailsDiv.innerHTML = `
+                            <div style="display:flex; justify-content:space-between; margin-bottom:8px;">
+                                <span>${rating}</span>
+                                <span>${subs}</span>
+                            </div>
+                            <div>${version} • Released: ${d.first_release_date || 'Unknown'}</div>
+                        `;
+                    } else {
+                        detailsDiv.innerHTML = "No extra details stored yet.";
+                    }
+                } catch (e) {
+                    detailsDiv.innerHTML = "Failed to load details.";
+                }
+            }
+
+            function changeMod(direction) {
+                currentIndex += direction;
+                updateCarousel();
+            }
+
+            // Load the data when the page opens
+            fetchMods();
+        </script>
+    </body>
+    </html>
+    """
 
 @app.get("/mods/{mod_id}", summary="Get a single mod by ID")
 async def get_mod(request: Request, mod_id: int):
