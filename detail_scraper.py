@@ -22,9 +22,13 @@ DETAIL_REFRESH_DAYS = int(os.getenv("DETAIL_REFRESH_DAYS", "30"))
 REQUEST_DELAY_SECONDS = float(os.getenv("REQUEST_DELAY_SECONDS", "2.0"))
 
 # Set RESCRAPE_ALL=1 (workflow_dispatch input or env) to force a full
-# one-time rebuild of every detail row with the current extraction logic.
-# The flag is cleared from the database after it is used once.
+# rebuild of every detail row with the current extraction logic.
+# The workflow step clears the marker before running, so the checkbox
+# works every time it is ticked.
 RESCRAPE_ALL = os.getenv("RESCRAPE_ALL", "").strip().lower() in {"1", "true", "yes"}
+
+# Sentinel timestamp meaning "definitely stale" for the pending query.
+STALE_SENTINEL = "1970-01-01T00:00:00+00:00"
 
 BEAMNG_BASE = "https://www.beamng.com/"
 BEAMNG_ORIGIN = "https://www.beamng.com"
@@ -67,19 +71,61 @@ def init_detail_table(conn):
             screenshots_json TEXT,
             videos_json TEXT,
             tags_json TEXT,
-            scraped_at TEXT NOT NULL
+            scraped_at TEXT
         )
         """
     )
     conn.commit()
 
+    # Migrate legacy schema: older versions created scraped_at NOT NULL,
+    # which breaks staleness resets. SQLite can't ALTER a column, so we
+    # rebuild the table once if needed.
+    schema = conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type='table' AND name='mod_details'"
+    ).fetchone()
+
+    if schema and "NOT NULL" in schema[0].split("scraped_at")[-1]:
+        print("Migrating mod_details schema (dropping NOT NULL on scraped_at)...")
+        conn.executescript(
+            """
+            PRAGMA foreign_keys=OFF;
+            BEGIN;
+            CREATE TABLE mod_details_new (
+                id INTEGER PRIMARY KEY,
+                unique_id TEXT,
+                featured INTEGER DEFAULT 0,
+                subscriptions INTEGER DEFAULT 0,
+                first_release_date TEXT,
+                last_update_date TEXT,
+                rating_average REAL,
+                rating_count INTEGER,
+                current_version_name TEXT,
+                current_version_released_at TEXT,
+                current_version_downloads INTEGER,
+                current_version_rating_average REAL,
+                current_version_rating_count INTEGER,
+                screenshots_json TEXT,
+                videos_json TEXT,
+                tags_json TEXT,
+                scraped_at TEXT
+            );
+            INSERT INTO mod_details_new SELECT * FROM mod_details;
+            DROP TABLE mod_details;
+            ALTER TABLE mod_details_new RENAME TO mod_details;
+            COMMIT;
+            PRAGMA foreign_keys=ON;
+            """
+        )
+        conn.commit()
+        print("Schema migrated.")
+
 
 def apply_rescrape_flag(conn):
     """
-    If RESCRAPE_ALL=1 was passed and hasn't been applied yet, wipe
-    scraped_at so every mod becomes pending again. A marker in
-    scraper_meta ensures the rebuild happens exactly once even if the
-    workflow is re-run with the env var still set.
+    If RESCRAPE_ALL=1 was passed and hasn't been applied yet, mark every
+    detail row as stale so the pending query re-scrapes everything.
+    A marker in scraper_meta ensures the rebuild happens exactly once
+    even if the workflow is re-run with the env var still set.
     """
     if not RESCRAPE_ALL:
         return
@@ -93,16 +139,19 @@ def apply_rescrape_flag(conn):
         print("Full re-scrape already applied previously; skipping.")
         return
 
-    conn.execute("UPDATE mod_details SET scraped_at = NULL")
+    # Sentinel epoch date: sorts before every real scrape in the
+    # ORDER BY d.scraped_at ASC, and counts as maximally stale.
     conn.execute(
-        """
-        INSERT INTO scraper_meta (key, value)
-        VALUES ('last_full_rescrape', 'applied')
-        ON CONFLICT(key) DO UPDATE SET value = 'applied'
-        """
+        "UPDATE mod_details SET scraped_at = ?", (STALE_SENTINEL,)
     )
     conn.commit()
-    print("Applied one-time full re-scrape flag (scraped_at reset).")
+
+    # Drop the old one-time marker; the workflow step now manages it,
+    # so leaving it would block future rebuilds.
+    conn.execute("DELETE FROM scraper_meta WHERE key = 'last_full_rescrape'")
+    conn.commit()
+
+    print("Applied full re-scrape flag (all rows marked stale).")
 
 
 def normalize_mod_url(href):
@@ -132,7 +181,7 @@ def absolutize_from_origin(base_url, href):
     if href.startswith("//"):
         return "https:" + href
 
-    # Force anything containing /data/attachments/ to be origin-rooted,
+    # Force anything containing data/attachments/ to be origin-rooted,
     # even if it arrived page-relative (e.g. "data/attachments/...").
     attach = re.search(r"(?:^|[^a-z])/?(?:data/attachments/)", href, flags=re.IGNORECASE)
     if attach and "beamng.com" not in href.lower():
@@ -294,7 +343,7 @@ def extract_overall_rating(soup):
     Handles patterns like:
       All-time ratings: 4.8 (56)
       Rating: 4.8 / 5.0 · 56 ratings
-      4.73065/5, 323 ratings
+      12345 4.73065/5, 323 ratings
     """
     text = soup.get_text(" ", strip=True)
 
@@ -676,7 +725,7 @@ def get_pending_mod_ids(conn, limit):
     Select mods for enrichment or re-verification.
 
     Priority:
-      1. Never scraped (or reset by the re-scrape flag)
+      1. Never scraped (or marked stale by the re-scrape flag)
       2. Existing records with incomplete/suspicious data
       3. Oldest detail scrape
     """
@@ -695,21 +744,27 @@ def get_pending_mod_ids(conn, limit):
             )
             AND (
                 d.scraped_at IS NULL
+                OR d.scraped_at = ?
                 OR julianday('now') - julianday(d.scraped_at) >= ?
                 OR d.first_release_date IS NULL
                 OR d.last_update_date IS NULL
                 OR d.rating_average IS NULL
                 OR d.subscriptions = 0
+                OR d.tags_json IS NULL
                 OR d.tags_json IN ('[]', 'null')
                 OR d.current_version_name IS NULL
             )
         ORDER BY
-            CASE WHEN d.scraped_at IS NULL THEN 0 ELSE 1 END,
+            CASE
+                WHEN d.scraped_at IS NULL OR d.scraped_at = ?
+                THEN 0 ELSE 1
+            END,
             CASE
                 WHEN d.first_release_date IS NULL
                   OR d.last_update_date IS NULL
                   OR d.rating_average IS NULL
                   OR d.subscriptions = 0
+                  OR d.tags_json IS NULL
                   OR d.tags_json IN ('[]', 'null')
                   OR d.current_version_name IS NULL
                 THEN 0
@@ -719,7 +774,7 @@ def get_pending_mod_ids(conn, limit):
             m.downloads DESC
         LIMIT ?
         """,
-        (float(DETAIL_REFRESH_DAYS), limit),
+        (STALE_SENTINEL, float(DETAIL_REFRESH_DAYS), STALE_SENTINEL, limit),
     )
     return cursor.fetchall()
 
