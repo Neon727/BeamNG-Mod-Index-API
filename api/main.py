@@ -943,6 +943,11 @@ def mod_carousel():
     </html>
     """
 
+@app.get("/favicon.ico", include_in_schema=False)
+async def favicon():
+    svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><text y=".9em" font-size="90">🏗️</text></svg>'
+    return Response(content=svg, media_type="image/svg+xml")
+
 @app.get("/mods/{mod_id}", summary="Get a single mod by ID")
 async def get_mod(request: Request, mod_id: int):
     await enforce_read_limit(request)
