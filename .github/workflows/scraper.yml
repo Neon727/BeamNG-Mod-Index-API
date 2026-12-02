@@ -4,11 +4,16 @@ on:
   schedule:
     - cron: '0 */6 * * *' # Runs automatically every 6 hours
   workflow_dispatch: # Lets you trigger it manually anytime from your GitHub Actions tab
+    inputs:
+      rescrape_all:
+        description: "Force a full rebuild of mod_details (one-time)"
+        type: boolean
+        default: false
 
 jobs:
   scrape:
     runs-on: ubuntu-latest
-    
+
     # Grants the workflow permission to push changes back to your repository
     permissions:
       contents: write
@@ -27,11 +32,16 @@ jobs:
           python -m pip install --upgrade pip
           pip install httpx beautifulsoup4
 
-
       - name: Run multi-category scraper
         run: python scraper.py
 
       - name: Run listing scraper
+        env:
+          RESCRAPE_ALL: ${{ github.event.inputs.rescrape_all }}
+          # Optional tuning knobs; remove if you want the script defaults:
+          # DETAIL_LIMIT: "50"
+          # DETAIL_REFRESH_DAYS: "30"
+          # REQUEST_DELAY_SECONDS: "2.0"
         run: python detail_scraper.py
 
       - name: Commit and push updated database
@@ -40,8 +50,8 @@ jobs:
           git config --local user.name "GitHub Action"
           git add databases/mods.db
           git commit -m "chore: auto-update mods database via scheduled scraper [skip ci]" || echo "No changes to commit"
-          
+
           # Pull the latest changes from remote and rebase our commit on top
           git pull --rebase origin main
-          
+
           git push
