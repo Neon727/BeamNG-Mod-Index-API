@@ -19,7 +19,7 @@ DETAIL_LIMIT = int(os.getenv("DETAIL_LIMIT", "50"))
 DETAIL_REFRESH_DAYS = int(os.getenv("DETAIL_REFRESH_DAYS", "30"))
 
 # Delay between requests in seconds. Keep this polite.
-REQUEST_DELAY_SECONDS = float(os.getenv("REQUEST_DELAY_SECONDS", "0.5"))
+REQUEST_DELAY_SECONDS = float(os.getenv("REQUEST_DELAY_SECONDS", "2.0"))
 
 HEADERS = {
     "User-Agent": (
