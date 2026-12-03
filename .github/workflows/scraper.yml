@@ -62,6 +62,14 @@ jobs:
 
           python detail_scraper.py
 
+      - name: Upload Database Artifact (Backup)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mods-db-backup
+          path: databases/mods.db
+          retention-days: 3
+      
       - name: Commit and push updated database
         run: |
           git config --local user.email "action@github.com"
