@@ -416,6 +416,7 @@ def dev_dashboard(username: str = Depends(verify_admin)):
     html += "</table></body></html>"
     return html
 
+
 @app.post("/dev/revoke", include_in_schema=False)
 def revoke_key(key_hash: str = Form(...), username: str = Depends(verify_admin)):
     with get_pg_connection() as conn:
@@ -522,7 +523,7 @@ def read_root():
         "status": "online",
         "documentation": "Visit /docs for interactive Swagger UI",
         "available_endpoints": {
-            "get_mods": "/mods?page=1&limit=10&category=vehicles&sort=downloads&author=biggbobby",
+            "get_mods": "/mods?page=1&limit=10&category=vehicles,maps&exclude_category=automation&sort=downloads",
             "get_all_mods": "/mods/all (API key; 1 request/hour)",
             "search_mods": "/mods/search?q=tow",
             "get_categories": "/categories",
@@ -592,12 +593,14 @@ async def get_all_mods(request: Request):
     )
 
 
+# --- ONLY THIS ROUTE WAS MODIFIED ---
 @app.get("/mods", summary="Get paginated list of mods")
 async def get_mods(
     request: Request,
     page: int = Query(1, ge=1),
     limit: int = Query(10, ge=1, le=50),
-    category: Optional[str] = Query(None, description="Filter by exact category name"),
+    category: Optional[str] = Query(None, description="Comma-separated list of categories to INCLUDE (e.g., vehicles,maps)"),
+    exclude_category: Optional[str] = Query(None, description="Comma-separated list of categories to EXCLUDE (e.g., automation)"),
     author: Optional[str] = Query(None, description="Filter by author name (partial match)"),
     sort: str = Query("newest", description="Sort by: newest, oldest, downloads, title, author"),
 ):
@@ -622,10 +625,23 @@ async def get_mods(
         conditions = []
         params = []
 
+        # 1. Handle Multiple Includes
         if category:
-            conditions.append("category = ?")
-            params.append(category)
+            include_list = [c.strip() for c in category.split(",") if c.strip()]
+            if include_list:
+                placeholders = ",".join(["?"] * len(include_list))
+                conditions.append(f"category IN ({placeholders})")
+                params.extend(include_list)
+
+        # 2. Handle Multiple Excludes
+        if exclude_category:
+            exclude_list = [c.strip() for c in exclude_category.split(",") if c.strip()]
+            if exclude_list:
+                placeholders = ",".join(["?"] * len(exclude_list))
+                conditions.append(f"category NOT IN ({placeholders})")
+                params.extend(exclude_list)
             
+        # 3. Handle Author
         if author:
             conditions.append("author LIKE ?")
             params.append(f"%{author}%")
@@ -651,6 +667,7 @@ async def get_mods(
         {"page": page, "limit": limit, "total": total_count, "data": mods},
         headers=rate_limit_headers(request.state.limit, request.state.reset_at),
     )
+# -----------------------------------
 
 
 @app.get("/mods/search", summary="Search mods by title")
