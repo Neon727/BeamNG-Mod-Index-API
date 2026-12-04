@@ -50,6 +50,7 @@ def init_detail_table(conn):
         """
     )
 
+    # Added download_url TEXT here
     conn.execute(
         """
         CREATE TABLE IF NOT EXISTS mod_details (
@@ -69,11 +70,22 @@ def init_detail_table(conn):
             screenshots_json TEXT,
             videos_json TEXT,
             tags_json TEXT,
+            download_url TEXT,
             scraped_at TEXT
         )
         """
     )
     conn.commit()
+
+    # Safe schema migration for existing DBs: add download_url if missing
+    cursor = conn.cursor()
+    cursor.execute("PRAGMA table_info(mod_details)")
+    columns = [info[1] for info in cursor.fetchall()]
+    
+    if "download_url" not in columns:
+        print("Migrating mod_details schema: adding download_url column...")
+        conn.execute("ALTER TABLE mod_details ADD COLUMN download_url TEXT")
+        conn.commit()
 
     # Migrate legacy schema: older versions created scraped_at NOT NULL,
     # which breaks staleness resets. SQLite can't ALTER a column, so we
@@ -105,6 +117,7 @@ def init_detail_table(conn):
                 screenshots_json TEXT,
                 videos_json TEXT,
                 tags_json TEXT,
+                download_url TEXT,
                 scraped_at TEXT
             );
             INSERT INTO mod_details_new SELECT * FROM mod_details;
@@ -251,17 +264,8 @@ def parse_datetime_text(text):
 
 
 def get_stat_value(scope, label_fragment):
-    """
-    Extract a stat value next to a label, regardless of whether the site
-    renders it as dt/dd, th/td, or paired divs/spans.
-    Example patterns handled:
-      <dt>Subscriptions</dt><dd>222,745</dd>
-      <div class="dataList-cell">Subscriptions</div><div class="dataList-cell">222,745</div>
-      <span class="label">First Release:</span> <span class="value">Mar 6, 2023</span>
-    """
     label_fragment = label_fragment.lower().rstrip(":")
 
-    # Strategy A: definition lists
     for dt in scope.select("dt"):
         label = dt.get_text(" ", strip=True).lower().rstrip(":")
         if label_fragment in label:
@@ -269,8 +273,6 @@ def get_stat_value(scope, label_fragment):
             if dd:
                 return dd.get_text(" ", strip=True)
 
-    # Strategy B: any element whose own text IS just the label; take the
-    # next sibling's text as the value.
     for el in scope.find_all(["div", "span", "p", "li", "th", "td"]):
         own = "".join(
             child for child in el.find_all(string=True, recursive=False)
@@ -284,7 +286,6 @@ def get_stat_value(scope, label_fragment):
                 if val and label_fragment not in val.lower():
                     return val
 
-    # Strategy C: regex over flattened text: "Subscriptions : 222745"
     text = scope.get_text(" ", strip=True)
     m = re.search(
         re.escape(label_fragment.title())
@@ -298,14 +299,12 @@ def get_stat_value(scope, label_fragment):
 
 
 def extract_unique_id(soup, page_url):
-    # Prefer the explicit Unique ID field shown on the page.
     raw = get_stat_value(soup, "unique id")
     if raw:
         cleaned = re.sub(r"[^A-Za-z0-9]", "", raw)
         if cleaned:
             return cleaned.upper()
 
-    # Fallback: some URLs or metadata may contain the short ID.
     match = re.search(r"/resources/[^/]+\.(\d+)/", page_url)
     if match:
         return match.group(1)
@@ -333,8 +332,6 @@ def extract_first_release_and_last_update(soup):
     if raw_updated:
         last_update = parse_datetime_text(raw_updated)
 
-    # Pattern B: inline text such as
-    # "First release: Aug 17, 2026 Last update: Nov 13, 2026"
     if not first_release or not last_update:
         text = soup.get_text(" ", strip=True)
 
@@ -358,13 +355,6 @@ def extract_first_release_and_last_update(soup):
 
 
 def extract_overall_rating(soup):
-    """
-    Returns (average, count).
-    Handles patterns like:
-      All-time ratings: 4.8 (56)
-      Rating: 4.8 / 5.0 · 56 ratings
-      12345 4.73065/5, 323 ratings
-    """
     text = soup.get_text(" ", strip=True)
 
     all_time_match = re.search(
@@ -399,7 +389,6 @@ def parse_version_name(text):
     if match:
         version = match.group(1)
 
-        # Preserve trailing labels like "1.5 RELEASE" if present.
         suffix_match = re.search(
             r"(\d+(?:\.\d+){0,3})\s+([A-Z][A-Za-z]+(?:\s+[A-Z][A-Za-z]+)?)\s*$",
             text,
@@ -421,7 +410,6 @@ def extract_current_version(soup):
     rating_average = None
     rating_count = None
 
-    # Look for a visible version heading/tab, e.g. "Version 1.5".
     version_candidates = soup.select(
         ".tabs-tab.is-active, "
         ".block--resourceVersions .block-container h3, "
@@ -437,7 +425,6 @@ def extract_current_version(soup):
                 version_name = parsed
                 break
 
-    # Try structured version rows.
     version_rows = soup.select(
         ".block--resourceVersions .dataList-row, "
         ".resourceVersions .dataList-row, "
@@ -467,7 +454,6 @@ def extract_current_version(soup):
             rating_average = float(rating_match.group(1))
             rating_count = int(rating_match.group(2))
 
-    # Fallback: scan the whole page text for a version block.
     text = soup.get_text(" ", strip=True)
 
     if not version_name:
@@ -516,6 +502,25 @@ def extract_current_version(soup):
     }
 
 
+# --- NEW: Extract the direct download URL ---
+def extract_download_url(soup, page_url):
+    # Look for the 'Download Now' button or any link containing '/download'
+    for a in soup.select('a[href*="/download"]'):
+        href = a.get("href", "")
+        
+        # Usually the main button has 'Download' text or class 'button--cta'
+        if "Download" in a.get_text() or "button--cta" in a.get("class", []):
+            return absolutize_from_origin(page_url, href)
+            
+    # Fallback to the first /download link found
+    first_download = soup.select_one('a[href*="/download"]')
+    if first_download:
+        return absolutize_from_origin(page_url, first_download.get("href"))
+        
+    return None
+# -------------------------------------------
+
+
 IMAGE_EXT_RE = re.compile(r"\.(jpe?g|png|webp|gif|bmp)(\?|$)", re.IGNORECASE)
 
 SKIP_MARKERS = [
@@ -537,11 +542,9 @@ def _looks_like_screenshot(url):
     if any(marker in lowered for marker in SKIP_MARKERS):
         return False
 
-    # Primary pattern: XenForo attachment files.
     if "/data/attachments/" in lowered:
         return True
 
-    # Secondary: lightbox/proxy links pointing at real image files.
     if ("/proxy/" in lowered or "/uploads/" in lowered) and IMAGE_EXT_RE.search(lowered):
         return True
 
@@ -558,13 +561,11 @@ def extract_screenshots(soup, page_url):
             return
         if not _looks_like_screenshot(absolute):
             return
-        # Dedupe ignoring query strings (?1614891746 cache-busters vary).
         key = absolute.split("?")[0]
         if key not in seen:
             seen.add(key)
             urls.append(absolute)
 
-    # 1) <img> tags anywhere plausible: prefer lazy-load source attrs.
     candidates = soup.select(
         ".bbImage img, "
         "a.lbLink img, "
@@ -581,13 +582,9 @@ def extract_screenshots(soup, page_url):
             if value:
                 add(value)
 
-    # 2) Lightbox anchors carry the FULL-SIZE url in href while the <img>
-    #    src is only a preview. This is usually the real screenshot source.
     for anchor in soup.select("a.lbLink[href], a[href*='/data/attachments/']"):
         add(anchor.get("href"))
 
-    # 3) Last resort: regex-scan the raw HTML for attachment URLs that the
-    #    DOM walk missed (escaped JSON payloads, srcset entries, etc.).
     html = str(soup).replace("\\/", "/")
     for match in re.finditer(
         r"https?://[^\"'\s<>\\]*?/data/attachments/[^\s\"'<>\\]+?\.(?:jpe?g|png|webp|gif)[^\"'\s<>\\]*",
@@ -596,7 +593,7 @@ def extract_screenshots(soup, page_url):
     ):
         add(match.group(0))
 
-    return urls[:30]  # cap; description galleries can be huge
+    return urls[:30]
 
 
 def extract_videos(soup, page_url):
@@ -627,12 +624,10 @@ def extract_videos(soup, page_url):
             seen.add(canonical)
             videos.append({"type": kind, "url": canonical})
 
-    # 1) Actual iframes (server-rendered embeds)
     for iframe in soup.select("iframe[src], iframe[data-src]"):
         src = iframe.get("src") or iframe.get("data-src")
         add(absolutize_from_origin(page_url, src), "embed")
 
-    # 2) Links pointing at watch/youtu.be URLs (skip channel/playlist links)
     for anchor in soup.select("a[href]"):
         href = anchor.get("href") or ""
         lowered = href.lower()
@@ -640,8 +635,6 @@ def extract_videos(soup, page_url):
             continue
         add(href, "link")
 
-    # 3) Regex-scan the whole HTML for video IDs hidden inside bbMedia
-    #    wrapper attributes, JSON blobs, or escaped URLs.
     html = str(soup)
 
     for match in re.finditer(
@@ -677,7 +670,6 @@ def _add_tag(tags, anchor):
     if text.lower() in TAG_STOPWORDS:
         return
 
-    # Hard gate: only accept links that actually point to the tag route.
     href = (anchor.get("href") or "").lower().replace("\\/", "/")
     if "tag" not in href:
         return
@@ -689,7 +681,6 @@ def _add_tag(tags, anchor):
 def extract_tags(soup):
     tags = []
 
-    # --- Strategy A: anchored on the literal "Tags:" label ---
     label = None
     for el in soup.find_all(string=re.compile(r"^\s*Tags\s*:?\s*$", re.IGNORECASE)):
         label = el.parent
@@ -704,7 +695,6 @@ def extract_tags(soup):
             for anchor in container.select("a[href]"):
                 _add_tag(tags, anchor)
 
-    # --- Strategy B: broadened attribute/href selectors as fallback ---
     if not tags:
         selectors = [
             ".tagItem",
@@ -741,6 +731,9 @@ def scrape_detail_page(client, mod_url):
     screenshots = extract_screenshots(soup, page_url)
     videos = extract_videos(soup, page_url)
     tags = extract_tags(soup)
+    
+    # NEW: Extract download URL
+    download_url = extract_download_url(soup, page_url)
 
     return {
         "unique_id": unique_id,
@@ -758,19 +751,12 @@ def scrape_detail_page(client, mod_url):
         "screenshots_json": json.dumps(screenshots),
         "videos_json": json.dumps(videos),
         "tags_json": json.dumps(tags),
+        "download_url": download_url, # Added to output dict
         "scraped_at": datetime.now(timezone.utc).isoformat(),
     }
 
 
 def get_pending_mod_ids(conn, limit):
-    """
-    Select mods for enrichment or re-verification.
-
-    Priority:
-      1. Never scraped (or marked stale by the re-scrape flag)
-      2. Existing records with incomplete/suspicious data
-      3. Oldest detail scrape
-    """
     cursor = conn.cursor()
     cursor.execute(
         """
@@ -795,6 +781,7 @@ def get_pending_mod_ids(conn, limit):
                 OR d.tags_json IS NULL
                 OR d.tags_json IN ('[]', 'null')
                 OR d.current_version_name IS NULL
+                OR d.download_url IS NULL -- Force updates for existing rows missing download_url
             )
         ORDER BY
             CASE
@@ -809,6 +796,7 @@ def get_pending_mod_ids(conn, limit):
                   OR d.tags_json IS NULL
                   OR d.tags_json IN ('[]', 'null')
                   OR d.current_version_name IS NULL
+                  OR d.download_url IS NULL
                 THEN 0
                 ELSE 1
             END,
@@ -852,9 +840,9 @@ def main():
                         current_version_name, current_version_released_at,
                         current_version_downloads, current_version_rating_average,
                         current_version_rating_count,
-                        screenshots_json, videos_json, tags_json, scraped_at
+                        screenshots_json, videos_json, tags_json, download_url, scraped_at
                     )
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(id) DO UPDATE SET
                         unique_id = excluded.unique_id,
                         featured = excluded.featured,
@@ -871,6 +859,7 @@ def main():
                         screenshots_json = excluded.screenshots_json,
                         videos_json = excluded.videos_json,
                         tags_json = excluded.tags_json,
+                        download_url = excluded.download_url,
                         scraped_at = excluded.scraped_at
                     """,
                     (
@@ -890,6 +879,7 @@ def main():
                         details["screenshots_json"],
                         details["videos_json"],
                         details["tags_json"],
+                        details["download_url"], # Added to SQL execution
                         details["scraped_at"],
                     ),
                 )
