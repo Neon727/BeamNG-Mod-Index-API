@@ -502,23 +502,26 @@ def extract_current_version(soup):
     }
 
 
-# --- NEW: Extract the direct download URL ---
 def extract_download_url(soup, page_url):
-    # Look for the 'Download Now' button or any link containing '/download'
     for a in soup.select('a[href*="/download"]'):
-        href = a.get("href", "")
+        href = a.get("href", "").strip()
         
-        # Usually the main button has 'Download' text or class 'button--cta'
+        # FIX: If it starts with 'resources/', force it to root-relative
+        if href.startswith("resources/"):
+            href = "/" + href
+            
         if "Download" in a.get_text() or "button--cta" in a.get("class", []):
             return absolutize_from_origin(page_url, href)
             
     # Fallback to the first /download link found
     first_download = soup.select_one('a[href*="/download"]')
     if first_download:
-        return absolutize_from_origin(page_url, first_download.get("href"))
+        href = first_download.get("href", "").strip()
+        if href.startswith("resources/"):
+            href = "/" + href
+        return absolutize_from_origin(page_url, href)
         
     return None
-# -------------------------------------------
 
 
 IMAGE_EXT_RE = re.compile(r"\.(jpe?g|png|webp|gif|bmp)(\?|$)", re.IGNORECASE)
