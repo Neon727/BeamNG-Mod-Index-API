@@ -39,7 +39,7 @@ jobs:
         env:
           RESCRAPE_ALL: ${{ github.event.inputs.rescrape_all }}
           # Optional tuning knobs; remove if you want the script defaults:
-          DETAIL_LIMIT: "1"
+          DETAIL_LIMIT: "2000"
           # DETAIL_REFRESH_DAYS: "30"
           # REQUEST_DELAY_SECONDS: "2.0"
         run: |
