@@ -64,45 +64,29 @@ BULK_WINDOW_SECONDS = 60 * 60
 # ----------------------------
 
 def get_db():
-    if not os.path.exists(TMP_DB_PATH):
-        if not GITHUB_REPO:
-            raise HTTPException(status_code=500, detail="GITHUB_REPO env var is missing")
-
-        raw_db_url = (
-            f"https://raw.githubusercontent.com/{GITHUB_REPO}/"
-            f"{GITHUB_BRANCH}/databases/mods.db"
+    db_path = get_db_path()  # Handles downloading, TTL caching, and stale fallback
+    
+    # Safety net: ensure the table exists even if a blank/new file is created
+    conn = sqlite3.connect(db_path)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS mods (
+            id INTEGER PRIMARY KEY,
+            title TEXT NOT NULL,
+            author TEXT NOT NULL,
+            category TEXT NOT NULL,
+            mod_url TEXT,
+            image_url TEXT,
+            downloads INTEGER DEFAULT 0,
+            indexed_at TEXT NOT NULL
         )
+    """)
+    conn.commit()
+    conn.close()
 
-        try:
-            with httpx.Client(follow_redirects=True, timeout=20) as client:
-                res = client.get(raw_db_url)
-        except httpx.HTTPError as exc:
-            raise HTTPException(status_code=502, detail=f"Could not fetch mod database: {exc}")
-
-        if res.status_code == 200:
-            with open(TMP_DB_PATH, "wb") as f:
-                f.write(res.content)
-        else:
-            conn = sqlite3.connect(TMP_DB_PATH)
-            conn.execute("""
-                CREATE TABLE IF NOT EXISTS mods (
-                    id INTEGER PRIMARY KEY,
-                    title TEXT NOT NULL,
-                    author TEXT NOT NULL,
-                    category TEXT NOT NULL,
-                    mod_url TEXT,
-                    image_url TEXT,
-                    downloads INTEGER DEFAULT 0,
-                    indexed_at TEXT NOT NULL
-                )
-            """)
-            conn.commit()
-            conn.close()
-
-    conn = sqlite3.connect(TMP_DB_PATH)
+    # Open in read-only mode for the actual API queries to prevent lock contention
+    conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, check_same_thread=False)
     conn.row_factory = sqlite3.Row
     return conn
-
 
 # ----------------------------
 # Neon API-key and rate-limit DB
