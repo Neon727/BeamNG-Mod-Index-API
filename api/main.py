@@ -58,15 +58,67 @@ ANON_WINDOW_SECONDS = 60
 BULK_LIMIT = 1
 BULK_WINDOW_SECONDS = 60 * 60
 
+# ----------------------------
+# Database Caching & GitHub Fetch Helper
+# ----------------------------
 
-# ----------------------------
-# Existing GitHub-backed mod DB
-# ----------------------------
+def get_db_path() -> str:
+    """Handles checking TTL cache, downloading from GitHub raw, and falling back safely."""
+    now = time.time()
+
+    if os.path.exists(TMP_DB_PATH):
+        age = now - os.path.getmtime(TMP_DB_PATH)
+        if age < CACHE_TTL_SECONDS:
+            return TMP_DB_PATH
+
+    if not GITHUB_REPO:
+        if os.path.exists(TMP_DB_PATH):
+            return TMP_DB_PATH
+        raise HTTPException(status_code=500, detail="GITHUB_REPO env var is missing")
+
+    raw_db_url = (
+        f"https://raw.githubusercontent.com/{GITHUB_REPO}/"
+        f"{GITHUB_BRANCH}/databases/mods.db"
+    )
+
+    tmp_download = f"{TMP_DB_PATH}.{os.getpid()}.tmp"
+    try:
+        with httpx.Client(follow_redirects=True, timeout=20) as client:
+            res = client.get(raw_db_url)
+    except httpx.HTTPError as exc:
+        if os.path.exists(TMP_DB_PATH):
+            return TMP_DB_PATH  # Fallback to stale cache if network fails
+        raise HTTPException(status_code=502, detail=f"Could not fetch mod database: {exc}")
+
+    if res.status_code == 200:
+        with open(tmp_download, "wb") as f:
+            f.write(res.content)
+        os.replace(tmp_download, TMP_DB_PATH)
+    else:
+        if not os.path.exists(TMP_DB_PATH):
+            conn = sqlite3.connect(TMP_DB_PATH)
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS mods (
+                    id INTEGER PRIMARY KEY,
+                    title TEXT NOT NULL,
+                    author TEXT NOT NULL,
+                    category TEXT NOT NULL,
+                    mod_url TEXT,
+                    image_url TEXT,
+                    downloads INTEGER DEFAULT 0,
+                    indexed_at TEXT NOT NULL
+                )
+            """)
+            conn.commit()
+            conn.close()
+
+    return TMP_DB_PATH
+
 
 def get_db():
-    db_path = get_db_path()  # Handles downloading, TTL caching, and stale fallback
+    db_path = get_db_path()  # Now it can find the function above!
     
-    # Safety net: ensure the table exists even if a blank/new file is created
+    # Safety net: ensure the table exists
     conn = sqlite3.connect(db_path)
     conn.execute("""
         CREATE TABLE IF NOT EXISTS mods (
@@ -83,7 +135,7 @@ def get_db():
     conn.commit()
     conn.close()
 
-    # Open in read-only mode for the actual API queries to prevent lock contention
+    # Open SQLite in read-only mode to prevent lock contention
     conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, check_same_thread=False)
     conn.row_factory = sqlite3.Row
     return conn
