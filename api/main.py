@@ -631,6 +631,8 @@ def read_root():
         "message": "Welcome to the BeamNG Mod Index API!",
         "status": "online",
         "documentation": "Visit /docs for interactive Swagger UI",
+        "repo": "https://github.com/Neon727/BeamNG-Mod-Index-API",
+        "by": "Neon (https://neondoesstuff.com)",
         "available_endpoints": {
             "get_mods": "/mods?page=1&limit=10&category=vehicles,maps&exclude_category=automation&sort=downloads",
             "get_all_mods": "/mods/all (API key; 1 request/hour)",
