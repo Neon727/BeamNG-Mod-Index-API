@@ -52,6 +52,8 @@ TURNSTILE_SECRET_KEY = os.getenv("TURNSTILE_SECRET_KEY")
 
 # Admin secret for the dev dashboard
 ADMIN_SECRET = os.getenv("ADMIN_SECRET", "supersecretpassword") 
+TMP_DB_PATH = "/tmp/mods.db"
+CACHE_TTL_SECONDS = 3600  # Refresh every 1 hour
 
 ANON_LIMIT = 15
 ANON_WINDOW_SECONDS = 60
