@@ -60,3 +60,5 @@ To run the API on Vercel or locally, you need the following environment variable
 
 ## 📜 License
 MIT License
+
+This is an unofficial, community-built API. It is not affiliated with, endorsed by, or sponsored by BeamNG GmbH. All mod data and files belong to their respective creators and BeamNG.
