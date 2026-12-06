@@ -616,6 +616,15 @@ async def custom_redoc_html():
 # API routes
 # ----------------------------
 
+@app.get("/robots.txt", response_class=PlainTextResponse, include_in_schema=False)
+def robots_txt():
+    return """User-agent: *
+Allow: /
+Disallow: /mods/
+Disallow: /mods/all
+Disallow: /dev
+"""
+
 @app.get("/", summary="API Root & Health Check")
 def read_root():
     return pretty_json_response({
