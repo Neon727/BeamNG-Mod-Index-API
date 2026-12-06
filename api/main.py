@@ -15,12 +15,13 @@ from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFi
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
+from fastapi.openapi.docs import get_swagger_ui_html, get_redoc_html
 from psycopg.rows import dict_row
 from dotenv import load_dotenv
 
 load_dotenv()
 
-app = FastAPI(title="BeamNG Mod API")
+app = FastAPI(title="BeamNG Mod API", docs_url=None, redoc_url=None)
 
 
 def pretty_json_response(content, headers=None):
@@ -451,7 +452,12 @@ def dev_dashboard(username: str = Depends(verify_admin)):
             
         html += f"<tr><td>{k['label']}</td><td><code>{short_hash}</code></td><td>{created_str}</td><td>{usage_str}</td><td>{status}</td><td>{action}</td></tr>"
 
-    html += "</table></body></html>"
+    html += """</table>
+    <script>
+      window.va = window.va || function () { (window.vaq = window.vaq || []).push(arguments); };
+    </script>
+    <script defer src="/_vercel/insights/script.js"></script>
+    </body></html>"""
     return html
 
 
@@ -493,6 +499,10 @@ def key_signup_page():
           </p>
           <button type="submit">Create API key</button>
         </form>
+        <script>
+          window.va = window.va || function () {{ (window.vaq = window.vaq || []).push(arguments); }};
+        </script>
+        <script defer src="/_vercel/insights/script.js"></script>
       </body>
     </html>
     """
@@ -546,8 +556,60 @@ async def create_api_key(
           <p>Copy it now. It will not be shown again.</p>
           <pre style="white-space:pre-wrap;word-break:break-all;background:#f4f4f4;padding:1rem;">{api_key}</pre>
           <p>Send it with requests using the <code>X-API-Key</code> header.</p>
+          <script>
+            window.va = window.va || function () {{ (window.vaq = window.vaq || []).push(arguments); }};
+          </script>
+          <script defer src="/_vercel/insights/script.js"></script>
         </body></html>"""
     )
+
+
+# ----------------------------
+# Custom Documentation Endpoints with Vercel Analytics
+# ----------------------------
+
+@app.get("/docs", include_in_schema=False)
+async def custom_swagger_ui_html():
+    """Custom Swagger UI with Vercel Analytics integration."""
+    html = get_swagger_ui_html(
+        openapi_url=app.openapi_url,
+        title=app.title + " - Swagger UI",
+        oauth2_redirect_url=app.swagger_ui_oauth2_redirect_url,
+        swagger_js_url="https://cdn.jsdelivr.net/npm/swagger-ui-dist@5/swagger-ui-bundle.js",
+        swagger_css_url="https://cdn.jsdelivr.net/npm/swagger-ui-dist@5/swagger-ui.css",
+    ).body.decode('utf-8')
+    
+    # Inject Vercel Analytics script before closing body tag
+    analytics_script = """
+    <script>
+      window.va = window.va || function () { (window.vaq = window.vaq || []).push(arguments); };
+    </script>
+    <script defer src="/_vercel/insights/script.js"></script>
+"""
+    html = html.replace("</body>", f"{analytics_script}</body>")
+    
+    return HTMLResponse(content=html)
+
+
+@app.get("/redoc", include_in_schema=False)
+async def custom_redoc_html():
+    """Custom ReDoc with Vercel Analytics integration."""
+    html = get_redoc_html(
+        openapi_url=app.openapi_url,
+        title=app.title + " - ReDoc",
+        redoc_js_url="https://cdn.jsdelivr.net/npm/redoc@next/bundles/redoc.standalone.js",
+    ).body.decode('utf-8')
+    
+    # Inject Vercel Analytics script before closing body tag
+    analytics_script = """
+    <script>
+      window.va = window.va || function () { (window.vaq = window.vaq || []).push(arguments); };
+    </script>
+    <script defer src="/_vercel/insights/script.js"></script>
+"""
+    html = html.replace("</body>", f"{analytics_script}</body>")
+    
+    return HTMLResponse(content=html)
 
 
 # ----------------------------
@@ -994,6 +1056,10 @@ def mod_carousel():
 
             fetchMods();
         </script>
+        <script>
+          window.va = window.va || function () { (window.vaq = window.vaq || []).push(arguments); };
+        </script>
+        <script defer src="/_vercel/insights/script.js"></script>
     </body>
     </html>
     """
