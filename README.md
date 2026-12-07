@@ -30,7 +30,8 @@ The API is live at: `https://beamng-api.neondoesstuff.com`
 
 ## Widget
 embed this link on your website `https://beamng-api.neondoesstuff.com/widget.js` for an auto-updating widget straight from the API!
-example: [Widget](https://beamng-api.neondoesstuff.com/widget)
+
+example: [![Widget](https://beamng-api.neondoesstuff.com/widget)]
 
 ## 🚀 Local Development
 
