@@ -62,3 +62,36 @@ async def main():
         for mod in top.data:
             print(mod.title)
 ```
+
+
+## 🛠️ Advanced Utilities
+
+### Export to CSV
+Exporting to JSON is unnecessary because the models are already Pydantic objects (you can just call `mod.model_dump_json()`). However, exporting a flattened CSV is useful for spreadsheets. We handle the nested `details` flattening for you:
+```python
+mods = client.get_top_mods(limit=50).data
+client.export_to_csv(mods, "top_mods.csv")
+```
+
+### Update Checking
+Perfect for mod managers. Check if a local mod is outdated:
+```python
+if client.is_mod_outdated(mod_id=12846, local_version="2.9"):
+    print("Time to update this mod!")
+```
+
+### Filtering by Author or Category
+```python
+# Get the top 20 mods by a specific author
+author_mods = client.get_mods_by_author("BIGGBOBBY", limit=20)
+
+# Get the newest vehicles
+vehicles = client.get_mods_by_category("vehicles", limit=10)
+```
+
+### Native JSON Dumping
+Because the SDK returns Pydantic models, you can natively dump any mod to JSON without a helper function:
+```python
+mod = client.get_random_mod()
+print(mod.model_dump_json(indent=2))
+```
