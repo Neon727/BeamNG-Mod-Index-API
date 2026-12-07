@@ -633,6 +633,7 @@ def read_root():
         "documentation": "Visit /docs for interactive Swagger UI",
         "repo": "https://github.com/Neon727/BeamNG-Mod-Index-API",
         "by": "Neon (https://neondoesstuff.com)",
+        "Python SDK": "pip install beamng-mod-api-wrapper",
         "available_endpoints": {
             "get_mods": "/mods?page=1&limit=10&category=vehicles,maps&exclude_category=automation&sort=downloads",
             "get_all_mods": "/mods/all (API key; 1 request/hour)",
