@@ -60,6 +60,44 @@ To run the API on Vercel or locally, you need the following environment variable
 *   `GITHUB_REPO`: The repo path, e.g., `Neon727/BeamNG-Mod-Index-API`.
 *   `GITHUB_BRANCH`: The branch to use (default: `main`).
 
+## Mermaid diagram
+```mermaid
+flowchart LR
+    subgraph Scraping["Scheduled ingestion — GitHub Actions"]
+        Trigger["Cron every 6 hours<br/>or manual dispatch"] --> Workflow["scraper.yml"]
+        Workflow --> Listing["scraper.py<br/>scrapes mod listings"]
+        Listing <--> BeamNG["BeamNG community resource pages"]
+        Listing --> Mods[("databases/mods.db<br/>mods table")]
+
+        Workflow --> Details["detail_scraper.py<br/>enriches pending/stale mods"]
+        Details <--> BeamNG
+        Mods --> Details
+        Details --> DetailRows[("mod_details table")]
+        DetailRows --> Mods
+        Workflow --> Backup["Upload database backup artifact"]
+        Workflow --> Commit["Commit and push updated database"]
+        Mods --> Commit
+    end
+
+    Commit --> GitHub[("GitHub repository<br/>databases/mods.db")]
+
+    subgraph Serving["API — Vercel"]
+        GitHub -->|"Fetch raw DB when cache expires"| Cache["/tmp/mods.db<br/>1-hour cache"]
+        Cache --> FastAPI["FastAPI service"]
+        FastAPI --> Routes["REST endpoints<br/>/mods · /mods/{id} · /mods/search<br/>/categories · /stats · /mods/all"]
+        FastAPI <--> Neon[("Neon PostgreSQL<br/>API keys and rate limits")]
+        Routes -->|"Single-mod endpoint includes<br/>matching detail data when available"| Cache
+    end
+
+    subgraph Client["Python SDK"]
+        SDK["BeamNGClient<br/>optional X-API-Key"] -->|"HTTPS requests"| FastAPI
+        SDK --> ModsCall["get_mods()"]
+        SDK --> Iterate["iter_all_mods()<br/>fetches pages with a delay"]
+        Iterate --> ModsCall
+        ModsCall -->|"GET /mods"| Routes
+    end
+```
+
 ## 📜 License
 MIT License
 
