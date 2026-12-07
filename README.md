@@ -26,7 +26,11 @@ The API is live at: `https://beamng-api.neondoesstuff.com`
     *   Query Params: `q` (required).
 *   **`GET /categories`**: Get a list of all categories and their total mod counts.
 *   **`GET /stats`**: Get global statistics (total mods, total downloads).
-*   **`GET /mods/all`**: Get all mods in the entire database in one response 
+*   **`GET /mods/all`**: Get all mods in the entire database in one response
+
+## Widget
+embed this link on your website `https://beamng-api.neondoesstuff.com/widget.js` for an auto-updating widget straight from the API!
+example: [Widget](https://beamng-api.neondoesstuff.com/widget)
 
 ## 🚀 Local Development
 
