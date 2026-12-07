@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "beamng-api"
+version = "1.0.0"
+description = "A Python SDK for the BeamNG Mod Index API"
+readme = "README.md"
+requires-python = ">=3.8"
+dependencies = [
+    "httpx>=0.24.0"
+]
+
+[project.urls]
+Homepage = "https://beamng-api.neondoesstuff.com"
+Repository = "https://github.com/Neon727/BeamNG-Mod-Index-API"
