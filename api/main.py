@@ -1183,7 +1183,7 @@ def widget_html():
     <body>
         <a href="https://beamng-api.neondoesstuff.com" target="_blank" class="widget-card">
             <div class="widget-header">
-                <span>Mod Spotlight</span>
+                <span>Random Mod</span>
                 <span class="widget-status">Live Index</span>
             </div>
             
@@ -1204,24 +1204,29 @@ def widget_html():
         <script>
             async function updateWidget() {
                 try {
-                    // 1. Fetch the #1 most downloaded mod
-                    const modRes = await fetch('https://beamng-api.neondoesstuff.com/mods?sort=downloads&limit=1');
-                    const modData = await modRes.json();
-                    
-                    // 2. Fetch the total mod count for the footer
+                    // 1. Fetch the total count first
                     const statsRes = await fetch('https://beamng-api.neondoesstuff.com/stats');
                     const statsData = await statsRes.json();
+                    const totalMods = statsData.total_mods;
+
+                    // 2. Pick a random page (since limit=1, page = offset)
+                    const randomPage = Math.floor(Math.random() * totalMods) + 1;
+
+                    // 3. Fetch that one random mod
+                    const modRes = await fetch(`https://beamng-api.neondoesstuff.com/mods?page=${randomPage}&limit=1`);
+                    const modData = await modRes.json();
 
                     if (modData.data && modData.data.length > 0) {
-                        const topMod = modData.data[0];
-                        document.getElementById('mod-img').src = topMod.image_url || 'https://www.beamng.com/styles/uix/xenresource/resource_icon.png';
-                        document.getElementById('mod-title').innerText = topMod.title;
-                        document.getElementById('mod-author').innerText = "by " + topMod.author;
-                        document.getElementById('mod-downloads').innerText = topMod.downloads.toLocaleString() + " Downloads";
+                        const randomMod = modData.data[0];
+                        
+                        document.getElementById('mod-img').src = randomMod.image_url || 'https://www.beamng.com/styles/uix/xenresource/resource_icon.png';
+                        document.getElementById('mod-title').innerText = randomMod.title;
+                        document.getElementById('mod-author').innerText = "by " + randomMod.author;
+                        document.getElementById('mod-downloads').innerText = randomMod.downloads.toLocaleString() + " Downloads";
                     }
                     
-                    if (statsData.total_mods) {
-                        document.getElementById('mod-count').innerText = statsData.total_mods.toLocaleString() + " Mods Indexed";
+                    if (totalMods) {
+                        document.getElementById('mod-count').innerText = totalMods.toLocaleString() + " Mods Indexed";
                     }
                 } catch (e) {
                     console.error("Widget failed to load data", e);
@@ -1229,10 +1234,9 @@ def widget_html():
             }
             
             updateWidget();
-            // Refresh every 5 minutes
-            setInterval(updateWidget, 300000);
-        </script>
-    </body>
+             setInterval(updateWidget, 10000); 
+        </script>   
+        </body>
     </html>
     """
 
