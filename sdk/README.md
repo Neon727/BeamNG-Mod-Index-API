@@ -29,3 +29,36 @@ You don't have to manually loop through pages. The SDK does it for you!
 for mod in client.iter_all_mods(category="scenarios"):
     print(mod['title'])
 ```
+## 🚀 Advanced Usage
+
+### Type-Safe Models
+The SDK returns Pydantic models, meaning you get full autocomplete in VS Code.
+```python
+mod = client.get_mod(12846)
+print(mod.title) # Autocomplete works!
+print(mod.details.download_url)
+```
+
+### Auto-Pagination
+```python
+for mod in client.iter_all_mods(category="vehicles"):
+    print(mod.title)
+```
+
+### Random Mod & Direct Downloading
+Download a random mod directly to your PC with a built-in progress bar!
+```python
+random_mod = client.get_random_mod()
+client.download_mod(random_mod.id, save_directory="./mods")
+```
+
+### Async Support (Discord.py / FastAPI)
+```python
+from beamng_api import AsyncBeamNGClient
+
+async def main():
+    async with AsyncBeamNGClient() as client:
+        top = await client.get_top_mods(limit=3)
+        for mod in top.data:
+            print(mod.title)
+```
