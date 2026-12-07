@@ -4,7 +4,7 @@ A simple, unofficial Python wrapper for the [BeamNG Mod Index API](https://beamn
 
 ## Installation
 ```bash
-pip install beamng-api
+pip install beamng-mod-api-wrapper
 ```
 
 ## Quick Start
