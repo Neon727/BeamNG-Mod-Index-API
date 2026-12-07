@@ -50,7 +50,6 @@ def init_detail_table(conn):
         """
     )
 
-    # Added download_url TEXT here
     conn.execute(
         """
         CREATE TABLE IF NOT EXISTS mod_details (
@@ -153,7 +152,6 @@ def apply_rescrape_flag(conn):
     )
     conn.commit()
 
-    # Drop any old one-time marker; the workflow step manages it now.
     conn.execute("DELETE FROM scraper_meta WHERE key = 'last_full_rescrape'")
     conn.commit()
 
@@ -187,14 +185,17 @@ def absolutize_from_origin(base_url, href):
     if href.startswith("//"):
         return "https:" + href
 
-    # Force anything containing data/attachments/ to be origin-rooted,
-    # even if it arrived page-relative (e.g. "data/attachments/...").
+    # NEW: Force relative 'attachments/' links to the root domain
+    if href.startswith("attachments/") or href.startswith("data/attachments/"):
+        return f"{BEAMNG_ORIGIN}/{href}"
+
+    # Force anything containing data/attachments/ to be origin-rooted
     attach = re.search(r"(?:^|[^a-z])/?(?:data/attachments/)", href, flags=re.IGNORECASE)
     if attach and "beamng.com" not in href.lower():
         path = href[attach.start():].lstrip("/")
         return f"{BEAMNG_ORIGIN}/{path}"
 
-    # Root-relative -> anchor to origin, not the current page path
+    # Root-relative -> anchor to origin
     if href.startswith("/"):
         return BEAMNG_ORIGIN + href
 
@@ -227,8 +228,6 @@ def parse_datetime_text(text):
     Parse XenForo dates like:
       Nov 13, 2026 at 8:14 PM
       Nov 13, 2026
-
-    Returns an ISO timestamp when a real time exists, otherwise YYYY-MM-DD.
     """
     if not text:
         return None
@@ -506,14 +505,12 @@ def extract_download_url(soup, page_url):
     for a in soup.select('a[href*="/download"]'):
         href = a.get("href", "").strip()
         
-        # FIX: If it starts with 'resources/', force it to root-relative
         if href.startswith("resources/"):
             href = "/" + href
             
         if "Download" in a.get_text() or "button--cta" in a.get("class", []):
             return absolutize_from_origin(page_url, href)
             
-    # Fallback to the first /download link found
     first_download = soup.select_one('a[href*="/download"]')
     if first_download:
         href = first_download.get("href", "").strip()
@@ -542,12 +539,15 @@ SKIP_MARKERS = [
 def _looks_like_screenshot(url):
     lowered = url.lower()
 
+    # 1. Block obvious non-screenshots (avatars, emojis, etc.)
     if any(marker in lowered for marker in SKIP_MARKERS):
         return False
 
-    if "/data/attachments/" in lowered:
+    # 2. XenForo Quirk: Allow any URL with /attachments/
+    if "/attachments/" in lowered:
         return True
-
+        
+    # 3. Allow standard image extensions if it's a proxy or uploads link
     if ("/proxy/" in lowered or "/uploads/" in lowered) and IMAGE_EXT_RE.search(lowered):
         return True
 
@@ -569,6 +569,11 @@ def extract_screenshots(soup, page_url):
             seen.add(key)
             urls.append(absolute)
 
+    # 1. Target the specific Lightbox triggers identified via inspect element
+    for anchor in soup.select(".imageCollection a[href], a.LbTrigger[href], a.lbLink[href], a[href*='/attachments/']"):
+        add(anchor.get("href"))
+
+    # 2. Standard images fallback
     candidates = soup.select(
         ".bbImage img, "
         "a.lbLink img, "
@@ -578,23 +583,23 @@ def extract_screenshots(soup, page_url):
         ".block-body img, "
         "article img"
     )
-
     for img in candidates:
         for attr in ("data-src", "data-full-url", "data-url", "src"):
             value = img.get(attr)
             if value:
                 add(value)
 
-    for anchor in soup.select("a.lbLink[href], a[href*='/data/attachments/']"):
-        add(anchor.get("href"))
-
+    # 3. Regex fallback scanning raw HTML for any /attachments/ path
     html = str(soup).replace("\\/", "/")
+    
     for match in re.finditer(
-        r"https?://[^\"'\s<>\\]*?/data/attachments/[^\s\"'<>\\]+?\.(?:jpe?g|png|webp|gif)[^\"'\s<>\\]*",
+        r"(?:https?://[^\"'\s<>\\]*?)?/?attachments/[^\s\"'<>\\]+",
         html,
         flags=re.IGNORECASE,
     ):
-        add(match.group(0))
+        lowered = match.group(0).lower()
+        if not any(x in lowered for x in ["avatar", "smiley", "emoji", "placeholder"]):
+            add(match.group(0))
 
     return urls[:30]
 
@@ -735,7 +740,6 @@ def scrape_detail_page(client, mod_url):
     videos = extract_videos(soup, page_url)
     tags = extract_tags(soup)
     
-    # NEW: Extract download URL
     download_url = extract_download_url(soup, page_url)
 
     return {
@@ -754,7 +758,7 @@ def scrape_detail_page(client, mod_url):
         "screenshots_json": json.dumps(screenshots),
         "videos_json": json.dumps(videos),
         "tags_json": json.dumps(tags),
-        "download_url": download_url, # Added to output dict
+        "download_url": download_url,
         "scraped_at": datetime.now(timezone.utc).isoformat(),
     }
 
@@ -784,7 +788,7 @@ def get_pending_mod_ids(conn, limit):
                 OR d.tags_json IS NULL
                 OR d.tags_json IN ('[]', 'null')
                 OR d.current_version_name IS NULL
-                OR d.download_url IS NULL -- Force updates for existing rows missing download_url
+                OR d.download_url IS NULL 
             )
         ORDER BY
             CASE
@@ -882,7 +886,7 @@ def main():
                         details["screenshots_json"],
                         details["videos_json"],
                         details["tags_json"],
-                        details["download_url"], # Added to SQL execution
+                        details["download_url"],
                         details["scraped_at"],
                     ),
                 )
