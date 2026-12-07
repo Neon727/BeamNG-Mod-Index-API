@@ -1076,6 +1076,188 @@ def mod_carousel():
     </html>
     """
 
+@app.get("/widget", response_class=HTMLResponse, include_in_schema=False)
+def widget_html():
+    """The dynamic Mod Spotlight widget."""
+    return """
+    <!DOCTYPE html>
+    <html>
+    <head>
+        <style>
+            @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;600;800&display=swap');
+            body {
+                margin: 0; padding: 0; font-family: 'Inter', sans-serif; background: transparent;
+            }
+            .widget-card {
+                background: #18181b;
+                border: 1px solid #27272a;
+                border-radius: 12px;
+                width: 320px;
+                color: #fff;
+                box-shadow: 0 10px 30px rgba(0,0,0,0.5);
+                text-decoration: none;
+                display: flex;
+                flex-direction: column;
+                overflow: hidden;
+                transition: transform 0.2s, border-color 0.2s;
+            }
+            .widget-card:hover {
+                transform: translateY(-2px);
+                border-color: #4caf50;
+            }
+            .widget-header {
+                display: flex;
+                justify-content: space-between;
+                align-items: center;
+                padding: 12px 16px;
+                background: #1e1e24;
+                border-bottom: 1px solid #27272a;
+                font-size: 0.75rem;
+                font-weight: 800;
+                color: #a1a1aa;
+                text-transform: uppercase;
+                letter-spacing: 0.5px;
+            }
+            .widget-status {
+                color: #4caf50;
+                display: flex;
+                align-items: center;
+                gap: 4px;
+            }
+            .widget-status::before {
+                content: '';
+                width: 6px; height: 6px;
+                background: #4caf50;
+                border-radius: 50%;
+                display: inline-block;
+                box-shadow: 0 0 8px #4caf50;
+            }
+            .mod-content {
+                display: flex;
+                padding: 16px;
+                gap: 12px;
+                align-items: center;
+            }
+            .mod-img {
+                width: 64px; height: 64px;
+                border-radius: 8px;
+                object-fit: cover;
+                background: #27272a;
+                flex-shrink: 0;
+            }
+            .mod-info {
+                display: flex;
+                flex-direction: column;
+                min-width: 0;
+            }
+            .mod-title {
+                font-weight: 800;
+                font-size: 0.95rem;
+                color: #fff;
+                white-space: nowrap;
+                overflow: hidden;
+                text-overflow: ellipsis;
+                margin: 0 0 2px 0;
+            }
+            .mod-author {
+                font-size: 0.8rem;
+                color: #a1a1aa;
+                white-space: nowrap;
+                overflow: hidden;
+                text-overflow: ellipsis;
+                margin: 0;
+            }
+            .widget-footer {
+                padding: 10px 16px;
+                background: #1e1e24;
+                font-size: 0.75rem;
+                color: #71717a;
+                display: flex;
+                justify-content: space-between;
+                align-items: center;
+                border-top: 1px solid #27272a;
+            }
+            .footer-stat { font-weight: 600; color: #4caf50; }
+        </style>
+    </head>
+    <body>
+        <a href="https://beamng-api.neondoesstuff.com" target="_blank" class="widget-card">
+            <div class="widget-header">
+                <span>Mod Spotlight</span>
+                <span class="widget-status">Live Index</span>
+            </div>
+            
+            <div class="mod-content">
+                <img id="mod-img" class="mod-img" src="" alt="Mod Thumbnail" referrerpolicy="no-referrer">
+                <div class="mod-info">
+                    <p class="mod-title" id="mod-title">Loading...</p>
+                    <p class="mod-author" id="mod-author">by ...</p>
+                </div>
+            </div>
+            
+            <div class="widget-footer">
+                <span id="mod-downloads">0 Downloads</span>
+                <span id="mod-count">...</span>
+            </div>
+        </a>
+
+        <script>
+            async function updateWidget() {
+                try {
+                    // 1. Fetch the #1 most downloaded mod
+                    const modRes = await fetch('https://beamng-api.neondoesstuff.com/mods?sort=downloads&limit=1');
+                    const modData = await modRes.json();
+                    
+                    // 2. Fetch the total mod count for the footer
+                    const statsRes = await fetch('https://beamng-api.neondoesstuff.com/stats');
+                    const statsData = await statsRes.json();
+
+                    if (modData.data && modData.data.length > 0) {
+                        const topMod = modData.data[0];
+                        document.getElementById('mod-img').src = topMod.image_url || 'https://www.beamng.com/styles/uix/xenresource/resource_icon.png';
+                        document.getElementById('mod-title').innerText = topMod.title;
+                        document.getElementById('mod-author').innerText = "by " + topMod.author;
+                        document.getElementById('mod-downloads').innerText = topMod.downloads.toLocaleString() + " Downloads";
+                    }
+                    
+                    if (statsData.total_mods) {
+                        document.getElementById('mod-count').innerText = statsData.total_mods.toLocaleString() + " Mods Indexed";
+                    }
+                } catch (e) {
+                    console.error("Widget failed to load data", e);
+                }
+            }
+            
+            updateWidget();
+            // Refresh every 5 minutes
+            setInterval(updateWidget, 300000);
+        </script>
+    </body>
+    </html>
+    """
+
+@app.get("/widget.js", response_class=PlainTextResponse, include_in_schema=False)
+def widget_script():
+    """The embed script."""
+    return """
+    (function() {
+        const container = document.createElement('div');
+        container.id = 'beamng-api-widget';
+        
+        const iframe = document.createElement('iframe');
+        iframe.src = 'https://beamng-api.neondoesstuff.com/widget';
+        iframe.style.width = '322px'; // 320px + borders
+        iframe.style.height = '160px';
+        iframe.style.border = 'none';
+        iframe.style.overflow = 'hidden';
+        iframe.style.background = 'transparent';
+        iframe.scrolling = 'no';
+        
+        container.appendChild(iframe);
+        document.currentScript.parentNode.insertBefore(container, document.currentScript.nextSibling);
+    })();
+    """
+    
 @app.get("/favicon.ico", include_in_schema=False)
 async def favicon():
     svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><text y=".9em" font-size="90">🏗️</text></svg>'
