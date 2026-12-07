@@ -9,6 +9,14 @@ on:
         description: "Force full rebuild of mod_details NOW (clears marker first, so it works every time)"
         type: boolean
         default: false
+      detail_limit:
+        description: "Number of mods to enrich (DETAIL_LIMIT)"
+        type: string
+        default: "2000"
+      request_delay_seconds:
+        description: "Delay between requests in seconds (REQUEST_DELAY_SECONDS)"
+        type: string
+        default: "2.0"
 
 jobs:
   scrape:
@@ -35,13 +43,12 @@ jobs:
       - name: Run multi-category scraper
         run: python scraper.py
 
-      - name: Run listing scraper
+      - name: Run detail scraper
         env:
           RESCRAPE_ALL: ${{ github.event.inputs.rescrape_all }}
-          # Optional tuning knobs; remove if you want the script defaults:
-          DETAIL_LIMIT: "2000"
-          # DETAIL_REFRESH_DAYS: "30"
-          # REQUEST_DELAY_SECONDS: "2.0"
+          # These pull from the manual inputs. If run via cron schedule, they fall back to the defaults.
+          DETAIL_LIMIT: ${{ github.event.inputs.detail_limit || '2000' }}
+          REQUEST_DELAY_SECONDS: ${{ github.event.inputs.request_delay_seconds || '2.0' }}
         run: |
           # If the operator explicitly requested a full re-scrape, clear the
           # one-time marker so detail_scraper.py actually applies the flag again.
