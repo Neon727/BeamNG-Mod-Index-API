@@ -4,7 +4,7 @@ def main():
     with BeamNGClient() as client:
         print("Fetching the top 100 most downloaded mods...")
         # Fetching top 100 mods
-        res = client.get_top_mods(limit=100)
+        res = client.get_top_mods(limit=50)
         
         print(f"Total downloads for top 100: {sum(m.downloads for m in res.data):,}")
         
