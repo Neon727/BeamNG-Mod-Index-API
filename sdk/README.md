@@ -1,6 +1,6 @@
 # BeamNG API Python SDK
 
-A simple, unofficial Python wrapper for the [BeamNG Mod Index API](https://beamng-api.neondoesstuff.com).
+A simple, official Python wrapper for the [BeamNG Mod Index API](https://beamng-api.neondoesstuff.com).
 
 ## Installation
 ```bash
