@@ -265,6 +265,7 @@ def run_scraper():
                         category_added += 1
 
                 conn.commit()
+                conn.execute("VACUUM")
                 print(
                     f"  -> Added {page_new} new | "
                     f"Updated {page_updated} stats."
