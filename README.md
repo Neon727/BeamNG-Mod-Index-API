@@ -33,6 +33,10 @@ embed this link on your website `https://beamng-api.neondoesstuff.com/widget.js`
 
 example [here](https://beamng-api.neondoesstuff.com/widget)
 
+## 💡 SDK Examples
+
+Check out the `examples/` folder for fully working scripts you can copy-paste!
+
 ## 🚀 Local Development
 
 1. **Clone the repository**:
