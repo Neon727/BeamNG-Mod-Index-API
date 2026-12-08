@@ -17,7 +17,7 @@ from .exceptions import BeamNGError, BeamNGRateLimitError, BeamNGNotFoundError
 class BeamNGClient:
     def __init__(self, api_key: Optional[str] = None):
         self.base_url = "https://beamng-api.neondoesstuff.com"
-        self.headers = {"User-Agent": "BeamNG-Python-SDK/1.4.0"}
+        self.headers = {"User-Agent": "BeamNG-Python-SDK/1.3.2"}
         if api_key:
             self.headers["X-API-Key"] = api_key
         
@@ -193,7 +193,7 @@ class BeamNGClient:
 class AsyncBeamNGClient:
     def __init__(self, api_key: Optional[str] = None):
         self.base_url = "https://beamng-api.neondoesstuff.com"
-        self.headers = {"User-Agent": "BeamNG-Python-SDK/1.4.0"}
+        self.headers = {"User-Agent": "BeamNG-Python-SDK/1.3.2"}
         if api_key:
             self.headers["X-API-Key"] = api_key
         self.client = httpx.AsyncClient(base_url=self.base_url, headers=self.headers, timeout=20.0, follow_redirects=True)
@@ -265,3 +265,27 @@ class AsyncBeamNGClient:
 
     async def get_stats(self) -> StatsResponse:
         return StatsResponse(**await self._request("/stats"))
+
+    async def download_mod(self, mod_id: int, save_directory: str = ".") -> str:
+        """Asynchronously download a mod's .zip file directly to your PC."""
+        mod = await self.get_mod(mod_id)
+        if not mod.details or not mod.details.download_url:
+            raise BeamNGError("No download URL available for this mod.")
+        
+        safe_title = "".join([c for c in mod.title if c.isalpha() or c.isdigit() or c in ' -_']).strip()
+        filepath = os.path.join(save_directory, f"{safe_title}.zip")
+
+        # Use httpx's async stream for memory-efficient downloading
+        async with self.client.stream("GET", mod.details.download_url) as response:
+            response.raise_for_status()
+            total_size = int(response.headers.get('content-length', 0))
+            
+            with open(filepath, 'wb') as f, tqdm(
+                desc=safe_title, total=total_size, unit='iB', unit_scale=True, unit_divisor=1024,
+            ) as bar:
+                # Iterate over the bytes asynchronously
+                async for data in response.aiter_bytes():
+                    size = f.write(data)
+                    bar.update(size)
+                    
+        return filepath
