@@ -95,3 +95,17 @@ Because the SDK returns Pydantic models, you can natively dump any mod to JSON w
 mod = client.get_random_mod()
 print(mod.model_dump_json(indent=2))
 ```
+
+## 💻 Command Line Interface (CLI)
+The SDK comes with a built-in command-line tool so you can search, inspect, and download mods directly from your terminal.
+
+### Usage
+```bash
+# Search for mods
+beamng-mod search "honda"
+
+# Get details for a specific mod ID
+beamng-mod get 12846
+
+# Download a mod directly to your mods directory
+beamng-mod download 12846 --dir ./mods
