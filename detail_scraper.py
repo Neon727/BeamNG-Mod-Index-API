@@ -891,6 +891,7 @@ def main():
                     ),
                 )
                 conn.commit()
+                conn.execute("VACUUM")
                 success += 1
             except Exception as exc:
                 failed += 1
