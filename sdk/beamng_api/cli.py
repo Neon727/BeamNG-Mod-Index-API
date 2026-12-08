@@ -38,7 +38,10 @@ def main():
         print(f"Title: {mod.title}")
         print(f"Author: {mod.author}")
         print(f"Downloads: {mod.downloads:,}")
+        print(f"Mod URL: {mod.mod_url}")
         if mod.details:
+            print(f"First Release Date: {mod.details.first_release_date}")
+            print(f"Last Update: {mod.details.last_update_date}")
             print(f"Version: {mod.details.current_version_name}")
             print(f"Rating: {mod.details.rating_average} ({mod.details.rating_count} votes)")
             print(f"Download URL: {mod.details.download_url}")
