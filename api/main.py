@@ -1,21 +1,18 @@
-import base64
 import hashlib
-import hmac
 import json
 import os
 import secrets
 import sqlite3
 import time
-from datetime import date
 from typing import Optional
 
 import httpx
 import psycopg
-from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile, Depends
+from fastapi import Depends, FastAPI, Form, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import HTMLResponse, RedirectResponse, Response, PlainTextResponse
+from fastapi.openapi.docs import get_redoc_html, get_swagger_ui_html
+from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse, Response
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
-from fastapi.openapi.docs import get_swagger_ui_html, get_redoc_html
 from psycopg.rows import dict_row
 from dotenv import load_dotenv
 
@@ -35,13 +32,11 @@ def pretty_json_response(content, headers=None):
 # Enable CORS for public access
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],  
+    allow_origins=["*"],
     allow_credentials=True,
-    allow_methods=["*"],  
-    allow_headers=["*"],  
+    allow_methods=["*"],
+    allow_headers=["*"],
 )
-
-TMP_DB_PATH = "/tmp/mods.db"
 
 GITHUB_TOKEN = os.getenv("GITHUB_TOKEN")
 GITHUB_REPO = os.getenv("GITHUB_REPO")
@@ -52,8 +47,9 @@ TURNSTILE_SITE_KEY = os.getenv("TURNSTILE_SITE_KEY")
 TURNSTILE_SECRET_KEY = os.getenv("TURNSTILE_SECRET_KEY")
 
 # Admin secret for the dev dashboard
-ADMIN_SECRET = os.getenv("ADMIN_SECRET", "supersecretpassword") 
+ADMIN_SECRET = os.getenv("ADMIN_SECRET", "supersecretpassword")
 TMP_DB_PATH = "/tmp/mods.db"
+SDK_STATS_DB_PATH = "/tmp/sdk_runtime_stats.db"
 CACHE_TTL_SECONDS = 3600  # Refresh every 1 hour
 
 ANON_LIMIT = 15
@@ -64,6 +60,7 @@ BULK_WINDOW_SECONDS = 60 * 60
 # ----------------------------
 # Database Caching & GitHub Fetch Helper
 # ----------------------------
+
 
 def get_db_path() -> str:
     """Handles checking TTL cache, downloading from GitHub raw, and falling back safely."""
@@ -119,8 +116,8 @@ def get_db_path() -> str:
 
 
 def get_db():
-    db_path = get_db_path()  # Now it can find the function above!
-    
+    db_path = get_db_path()
+
     # Safety net: ensure the table exists
     conn = sqlite3.connect(db_path)
     conn.execute("""
@@ -143,9 +140,98 @@ def get_db():
     conn.row_factory = sqlite3.Row
     return conn
 
+
+# ----------------------------
+# Runtime SDK vs. Non-SDK SQLite Stats
+# ----------------------------
+
+
+def init_sdk_stats_db():
+    conn = sqlite3.connect(SDK_STATS_DB_PATH, check_same_thread=False)
+    try:
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS runtime_sdk_stats (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                sdk_requests INTEGER NOT NULL DEFAULT 0,
+                non_sdk_requests INTEGER NOT NULL DEFAULT 0,
+                started_at INTEGER NOT NULL
+            )
+        """)
+        conn.execute(
+            """
+            INSERT INTO runtime_sdk_stats (id, sdk_requests, non_sdk_requests, started_at)
+            VALUES (1, 0, 0, ?)
+            ON CONFLICT(id) DO NOTHING
+            """,
+            (int(time.time()),),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def record_runtime_sdk_usage(request: Request) -> None:
+    user_agent = request.headers.get("user-agent", "")
+    is_sdk = "BeamNG-Python-SDK" in user_agent
+
+    init_sdk_stats_db()
+    conn = sqlite3.connect(SDK_STATS_DB_PATH, check_same_thread=False)
+    try:
+        if is_sdk:
+            conn.execute(
+                "UPDATE runtime_sdk_stats SET sdk_requests = sdk_requests + 1 WHERE id = 1"
+            )
+        else:
+            conn.execute(
+                "UPDATE runtime_sdk_stats SET non_sdk_requests = non_sdk_requests + 1 WHERE id = 1"
+            )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def get_runtime_sdk_stats() -> dict:
+    init_sdk_stats_db()
+    conn = sqlite3.connect(SDK_STATS_DB_PATH, check_same_thread=False)
+    conn.row_factory = sqlite3.Row
+    try:
+        row = conn.execute(
+            """
+            SELECT sdk_requests, non_sdk_requests, started_at
+            FROM runtime_sdk_stats
+            WHERE id = 1
+            """
+        ).fetchone()
+    finally:
+        conn.close()
+
+    sdk_count = int(row["sdk_requests"]) if row else 0
+    non_sdk_count = int(row["non_sdk_requests"]) if row else 0
+    started_at = int(row["started_at"]) if row else int(time.time())
+    total = sdk_count + non_sdk_count
+
+    if total > 0:
+        sdk_pct = round((sdk_count / total) * 100, 1)
+        non_sdk_pct = round(100.0 - sdk_pct, 1)
+    else:
+        sdk_pct = 0.0
+        non_sdk_pct = 0.0
+
+    since_label = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(started_at))
+    return {
+        "since_label": since_label,
+        "sdk_requests": sdk_count,
+        "non_sdk_requests": non_sdk_count,
+        "total": total,
+        "sdk_pct": sdk_pct,
+        "non_sdk_pct": non_sdk_pct,
+    }
+
+
 # ----------------------------
 # Neon API-key and rate-limit DB
 # ----------------------------
+
 
 def get_pg_connection():
     if not DATABASE_URL:
@@ -177,6 +263,7 @@ def init_api_tables():
 
 @app.on_event("startup")
 def startup():
+    init_sdk_stats_db()
     init_api_tables()
     conn = get_db()
     conn.close()
@@ -261,17 +348,16 @@ def rate_limit_headers(limit: int, reset_at: int) -> dict:
 
 
 async def enforce_read_limit(request: Request):
+    record_runtime_sdk_usage(request)
     key_hash = get_valid_api_key(request)
 
     if key_hash:
         allowed, reset_at = consume_limit(f"read:key:{key_hash}", 120, 60)
         limit = 120
-        identity = key_hash
     else:
         ip_hash = hashlib.sha256(client_ip(request).encode()).hexdigest()
         allowed, reset_at = consume_limit(f"read:ip:{ip_hash}", ANON_LIMIT, ANON_WINDOW_SECONDS)
         limit = ANON_LIMIT
-        identity = ip_hash
 
     if not allowed:
         raise HTTPException(
@@ -286,6 +372,7 @@ async def enforce_read_limit(request: Request):
 
 
 async def enforce_bulk_limit(request: Request):
+    record_runtime_sdk_usage(request)
     key_hash = get_valid_api_key(request)
     if not key_hash:
         raise HTTPException(
@@ -316,6 +403,7 @@ async def enforce_bulk_limit(request: Request):
 
 security = HTTPBasic()
 
+
 def verify_admin(credentials: HTTPBasicCredentials = Depends(security)):
     correct_password = secrets.compare_digest(credentials.password, ADMIN_SECRET)
     if not correct_password:
@@ -333,42 +421,48 @@ def dev_dashboard(username: str = Depends(verify_admin)):
     with get_pg_connection() as pg_conn:
         keys = pg_conn.execute("SELECT * FROM api_keys ORDER BY created_at DESC").fetchall()
         limits = pg_conn.execute("SELECT * FROM rate_limits").fetchall()
-        
+
     limit_map = {row["bucket_key"]: row["request_count"] for row in limits}
 
     # 2. Fetch Database Stats from SQLite
     db_conn = get_db()
     try:
         cursor = db_conn.cursor()
-        
-        # Total mods in the main list
+
         cursor.execute("SELECT COUNT(*) FROM mods")
         total_mods = cursor.fetchone()[0]
-        
-        # Total mods that have details
+
         cursor.execute("SELECT COUNT(*) FROM mod_details")
         total_enriched = cursor.fetchone()[0]
-        
-        # Mods missing details (Tier 0 Backlog)
+
         cursor.execute("""
-            SELECT COUNT(*) FROM mods m 
-            LEFT JOIN mod_details d ON m.id = d.id 
+            SELECT COUNT(*) FROM mods m
+            LEFT JOIN mod_details d ON m.id = d.id
             WHERE d.id IS NULL
         """)
         backlog = cursor.fetchone()[0]
-        
-        # Calculate percentage
+
         percent_enriched = (total_enriched / total_mods * 100) if total_mods > 0 else 0
-        
     finally:
         db_conn.close()
 
-    # 3. Generate HTML
+    # 3. Fetch Runtime SDK vs. Non-SDK Stats from local SQLite
+    sdk_stats = get_runtime_sdk_stats()
+    non_sdk_pct = sdk_stats["non_sdk_pct"]
+    sdk_pct = sdk_stats["sdk_pct"]
+    non_sdk_requests = sdk_stats["non_sdk_requests"]
+    sdk_requests = sdk_stats["sdk_requests"]
+    since_label = sdk_stats["since_label"]
+
+    non_sdk_label = f"{non_sdk_pct:.1f}%" if non_sdk_pct >= 12 else ""
+    sdk_label = f"{sdk_pct:.1f}%" if sdk_pct >= 12 else ""
+
+    # 4. Generate HTML
     html = f"""
     <html><head><title>API Dashboard</title>
     <style>
         body {{ font-family: system-ui, -apple-system, sans-serif; background: #121212; color: #e0e0e0; padding: 2rem; }}
-        
+
         /* Stats Section */
         .stats-container {{ display: flex; gap: 20px; margin-bottom: 30px; }}
         .stat-card {{ background: #1e1e1e; padding: 20px; border-radius: 8px; flex: 1; border: 1px solid #333; }}
@@ -377,7 +471,11 @@ def dev_dashboard(username: str = Depends(verify_admin)):
         .progress-container {{ background: #1e1e1e; padding: 20px; border-radius: 8px; margin-bottom: 30px; border: 1px solid #333; }}
         .progress-bar-bg {{ background: #333; height: 20px; border-radius: 10px; overflow: hidden; margin-top: 10px; }}
         .progress-bar-fill {{ background: #4caf50; height: 100%; width: {percent_enriched}%; transition: width 0.5s ease; }}
-        
+
+        .split-bar {{ display: flex; width: 100%; height: 24px; border-radius: 10px; overflow: hidden; background: #2a2a2a; margin-top: 10px; }}
+        .split-left {{ width: {non_sdk_pct}%; background: #555; color: #eee; font-size: 0.8rem; display: flex; align-items: center; justify-content: flex-start; padding: 0 8px; white-space: nowrap; transition: width 0.4s ease; }}
+        .split-right {{ width: {sdk_pct}%; background: #4caf50; color: #0b140c; font-weight: 700; font-size: 0.8rem; display: flex; align-items: center; justify-content: flex-end; padding: 0 8px; white-space: nowrap; transition: width 0.4s ease; }}
+
         /* API Keys Table */
         table {{ width: 100%; border-collapse: collapse; margin-top: 20px; background: #1e1e1e; border-radius: 8px; overflow: hidden; }}
         th, td {{ padding: 12px 16px; text-align: left; border-bottom: 1px solid #333; }}
@@ -389,9 +487,9 @@ def dev_dashboard(username: str = Depends(verify_admin)):
         .btn:hover {{ background: #b71c1c; }}
         .btn-disabled {{ background: #333; color: #666; cursor: not-allowed; }}
     </style></head><body>
-    
+
     <h1>🛠️ Developer Dashboard</h1>
-    
+
     <h2>📊 Database Progress</h2>
     <div class="stats-container">
         <div class="stat-card">
@@ -407,7 +505,7 @@ def dev_dashboard(username: str = Depends(verify_admin)):
             <div class="stat-value" style="color: #f44336;">{backlog:,}</div>
         </div>
     </div>
-    
+
     <div class="progress-container">
         <div style="display: flex; justify-content: space-between;">
             <span>Enrichment Progress</span>
@@ -415,6 +513,18 @@ def dev_dashboard(username: str = Depends(verify_admin)):
         </div>
         <div class="progress-bar-bg">
             <div class="progress-bar-fill"></div>
+        </div>
+    </div>
+
+    <h2>📦 Runtime SDK Traffic (since {since_label})</h2>
+    <div class="progress-container">
+        <div style="display: flex; justify-content: space-between; font-size: 0.95rem;">
+            <span>Non-SDK: <strong>{non_sdk_requests:,}</strong> ({non_sdk_pct:.1f}%)</span>
+            <span>BeamNG-Python-SDK: <strong style="color: #4caf50;">{sdk_requests:,}</strong> ({sdk_pct:.1f}%)</span>
+        </div>
+        <div class="split-bar">
+            <div class="split-left">{non_sdk_label}</div>
+            <div class="split-right">{sdk_label}</div>
         </div>
     </div>
 
@@ -430,16 +540,16 @@ def dev_dashboard(username: str = Depends(verify_admin)):
     for k in keys:
         key_hash = k["key_hash"]
         short_hash = key_hash[:8] + "..." + key_hash[-4:]
-        created_str = time.strftime('%Y-%m-%d %H:%M', time.localtime(k["created_at"]))
-        
+        created_str = time.strftime("%Y-%m-%d %H:%M", time.localtime(k["created_at"]))
+
         is_revoked = k["revoked"]
         status = "<span class='revoked'>Revoked</span>" if is_revoked else "<span class='active'>Active</span>"
-        
+
         read_usage = limit_map.get(f"read:key:{key_hash}", 0)
         bulk_usage = limit_map.get(f"bulk:key:{key_hash}", 0)
-        
+
         usage_str = f"Read: {read_usage}/120<br>Bulk: {bulk_usage}/1" if not is_revoked else "-"
-        
+
         if is_revoked:
             action = "<button class='btn btn-disabled' disabled>Revoked</button>"
         else:
@@ -449,7 +559,7 @@ def dev_dashboard(username: str = Depends(verify_admin)):
                 <button type="submit" class="btn">Revoke</button>
             </form>
             """
-            
+
         html += f"<tr><td>{k['label']}</td><td><code>{short_hash}</code></td><td>{created_str}</td><td>{usage_str}</td><td>{status}</td><td>{action}</td></tr>"
 
     html += """</table>
@@ -465,13 +575,14 @@ def dev_dashboard(username: str = Depends(verify_admin)):
 def revoke_key(key_hash: str = Form(...), username: str = Depends(verify_admin)):
     with get_pg_connection() as conn:
         conn.execute("UPDATE api_keys SET revoked = TRUE WHERE key_hash = %s", (key_hash,))
-        
+
     return RedirectResponse(url="/dev", status_code=303)
 
 
 # ----------------------------
 # Turnstile and API-key signup
 # ----------------------------
+
 
 @app.get("/keys", response_class=HTMLResponse, include_in_schema=False)
 def key_signup_page():
@@ -568,6 +679,7 @@ async def create_api_key(
 # Custom Documentation Endpoints with Vercel Analytics
 # ----------------------------
 
+
 @app.get("/docs", include_in_schema=False)
 async def custom_swagger_ui_html():
     """Custom Swagger UI with Vercel Analytics integration."""
@@ -577,9 +689,8 @@ async def custom_swagger_ui_html():
         oauth2_redirect_url=app.swagger_ui_oauth2_redirect_url,
         swagger_js_url="https://cdn.jsdelivr.net/npm/swagger-ui-dist@5/swagger-ui-bundle.js",
         swagger_css_url="https://cdn.jsdelivr.net/npm/swagger-ui-dist@5/swagger-ui.css",
-    ).body.decode('utf-8')
-    
-    # Inject Vercel Analytics script before closing body tag
+    ).body.decode("utf-8")
+
     analytics_script = """
     <script>
       window.va = window.va || function () { (window.vaq = window.vaq || []).push(arguments); };
@@ -587,7 +698,6 @@ async def custom_swagger_ui_html():
     <script defer src="/_vercel/insights/script.js"></script>
 """
     html = html.replace("</body>", f"{analytics_script}</body>")
-    
     return HTMLResponse(content=html)
 
 
@@ -598,9 +708,8 @@ async def custom_redoc_html():
         openapi_url=app.openapi_url,
         title=app.title + " - ReDoc",
         redoc_js_url="https://cdn.jsdelivr.net/npm/redoc@next/bundles/redoc.standalone.js",
-    ).body.decode('utf-8')
-    
-    # Inject Vercel Analytics script before closing body tag
+    ).body.decode("utf-8")
+
     analytics_script = """
     <script>
       window.va = window.va || function () { (window.vaq = window.vaq || []).push(arguments); };
@@ -608,13 +717,13 @@ async def custom_redoc_html():
     <script defer src="/_vercel/insights/script.js"></script>
 """
     html = html.replace("</body>", f"{analytics_script}</body>")
-    
     return HTMLResponse(content=html)
 
 
 # ----------------------------
 # API routes
 # ----------------------------
+
 
 @app.get("/robots.txt", response_class=PlainTextResponse, include_in_schema=False)
 def robots_txt():
@@ -624,6 +733,7 @@ Disallow: /mods/
 Disallow: /mods/all
 Disallow: /dev
 """
+
 
 @app.get("/", summary="API Root & Health Check")
 def read_root():
@@ -705,7 +815,6 @@ async def get_all_mods(request: Request):
     )
 
 
-# --- ONLY THIS ROUTE WAS MODIFIED ---
 @app.get("/mods", summary="Get paginated list of mods")
 async def get_mods(
     request: Request,
@@ -717,14 +826,13 @@ async def get_mods(
     sort: str = Query("newest", description="Sort by: newest, oldest, downloads, title, author"),
 ):
     await enforce_read_limit(request)
-    
-    # Prevent SQL Injection by whitelisting the sort columns
+
     sort_options = {
-        "newest": "id DESC",          # Higher BeamNG IDs = newer mods
+        "newest": "id DESC",
         "oldest": "id ASC",
         "downloads": "downloads DESC",
         "title": "title ASC",
-        "author": "author ASC"
+        "author": "author ASC",
     }
     order_by = sort_options.get(sort, "id DESC")
 
@@ -733,11 +841,9 @@ async def get_mods(
         cursor = conn.cursor()
         offset = (page - 1) * limit
 
-        # Dynamically build the WHERE clause based on provided filters
         conditions = []
         params = []
 
-        # 1. Handle Multiple Includes
         if category:
             include_list = [c.strip() for c in category.split(",") if c.strip()]
             if include_list:
@@ -745,15 +851,13 @@ async def get_mods(
                 conditions.append(f"category IN ({placeholders})")
                 params.extend(include_list)
 
-        # 2. Handle Multiple Excludes
         if exclude_category:
             exclude_list = [c.strip() for c in exclude_category.split(",") if c.strip()]
             if exclude_list:
                 placeholders = ",".join(["?"] * len(exclude_list))
                 conditions.append(f"category NOT IN ({placeholders})")
                 params.extend(exclude_list)
-            
-        # 3. Handle Author
+
         if author:
             conditions.append("author LIKE ?")
             params.append(f"%{author}%")
@@ -762,12 +866,10 @@ async def get_mods(
         if conditions:
             where_clause = " WHERE " + " AND ".join(conditions)
 
-        # 1. Get the total count matching the filters
         count_query = f"SELECT COUNT(*) FROM mods{where_clause}"
         cursor.execute(count_query, params)
         total_count = cursor.fetchone()[0]
 
-        # 2. Get the actual paginated data
         data_query = f"SELECT * FROM mods{where_clause} ORDER BY {order_by} LIMIT ? OFFSET ?"
         cursor.execute(data_query, params + [limit, offset])
         mods = [dict(row) for row in cursor.fetchall()]
@@ -779,7 +881,6 @@ async def get_mods(
         {"page": page, "limit": limit, "total": total_count, "data": mods},
         headers=rate_limit_headers(request.state.limit, request.state.reset_at),
     )
-# -----------------------------------
 
 
 @app.get("/mods/search", summary="Search mods by title")
@@ -797,6 +898,7 @@ async def search_mods(request: Request, q: str = Query(..., min_length=1)):
         {"query": q, "results_count": len(mods), "data": mods},
         headers=rate_limit_headers(request.state.limit, request.state.reset_at),
     )
+
 
 @app.get("/carousel", response_class=HTMLResponse, include_in_schema=False)
 def mod_carousel():
@@ -836,7 +938,6 @@ def mod_carousel():
                 background: #111;
                 overflow: hidden;
             }
-            /* Gradient overlay so text is readable even if the image is bright */
             .image-container::after {
                 content: '';
                 position: absolute;
@@ -864,17 +965,16 @@ def mod_carousel():
                 opacity: 1;
                 filter: blur(0px) brightness(1);
             }
-            /* Fallback for mods with no screenshots: keep it slightly blurred so it looks cinematic */
             .mod-image.thumbnail-mode {
                 opacity: 1;
-                filter: blur(3px) brightness(0.7); 
-                transform: scale(1.1); /* Slight zoom to hide blur edges */
+                filter: blur(3px) brightness(0.7);
+                transform: scale(1.1);
             }
             .mod-info {
                 padding: 24px;
                 position: relative;
                 z-index: 3;
-                margin-top: -20px; /* Pulls text slightly over the gradient */
+                margin-top: -20px;
             }
             .mod-title {
                 font-size: 1.4rem;
@@ -905,168 +1005,62 @@ def mod_carousel():
                 text-transform: uppercase;
                 font-size: 0.75rem;
             }
-            .downloads-text { color: #4caf50; }
-            .mod-details {
-                background: rgba(0, 0, 0, 0.3);
-                border: 1px solid rgba(255, 255, 255, 0.05);
-                padding: 14px;
-                border-radius: 10px;
-                font-size: 0.85rem;
-                color: #ccc;
-                margin-bottom: 20px;
-                line-height: 1.6;
-                display: flex;
-                flex-direction: column;
-                gap: 6px;
-                min-height: 65px;
-            }
-            .mod-link {
-                display: block;
-                text-align: center;
-                background: #e53935;
-                color: white;
-                text-decoration: none;
-                padding: 14px;
-                border-radius: 8px;
-                font-weight: 700;
-                transition: background 0.2s, transform 0.2s;
-            }
-            .mod-link:hover { background: #d32f2f; transform: scale(1.02); }
-            .loading-text { font-size: 0.85rem; color: #888; text-align: center; font-style: italic; }
         </style>
     </head>
     <body>
-
-        <div class="carousel-card" id="carousel" style="display: none;">
+        <div class="carousel-card">
             <div class="image-container">
-                <img id="mod-image" class="mod-image" src="" alt="Mod Image" referrerpolicy="no-referrer">
+                <img id="modImg" class="mod-image" alt="Mod preview">
             </div>
             <div class="mod-info">
-                <h2 class="mod-title" id="mod-title">Title</h2>
-                <div class="mod-author" id="mod-author">by Author</div>
-                
+                <div id="modTitle" class="mod-title">Loading mods...</div>
+                <div id="modAuthor" class="mod-author">BeamNG Mod Index</div>
                 <div class="mod-stats">
-                    <span class="category-badge" id="mod-category">Category</span>
-                    <span class="downloads-text" id="mod-downloads">0 Downloads</span>
+                    <span id="modCategory" class="category-badge">ALL</span>
+                    <span id="modDownloads">0 downloads</span>
                 </div>
-                
-                <div class="mod-details" id="mod-details"></div>
-                <a href="#" id="mod-link" class="mod-link" target="_blank">Download on BeamNG</a>
             </div>
         </div>
-
         <script>
-            let mods = [];
-            let currentIndex = 0;
-            let autoPlayTimer;
-            let isHovered = false;
-
-            async function fetchMods() {
+            async function loadCarousel() {
                 try {
-                    // CHANGED: Fetching newest mods instead of most downloaded
-                    const response = await fetch('/mods?limit=20&sort=newest');
-                    const data = await response.json();
-                    mods = data.data;
-                    
-                    if (mods.length > 0) {
-                        document.getElementById('carousel').style.display = 'block';
-                        updateCarousel();
-                        startAutoPlay();
-                    }
-                } catch (error) { console.error(error); }
-            }
+                    const res = await fetch('/mods?page=1&limit=10&sort=newest');
+                    const data = await res.json();
+                    const mods = data.data || [];
+                    if (!mods.length) return;
+                    let idx = 0;
+                    const imgEl = document.getElementById('modImg');
+                    const titleEl = document.getElementById('modTitle');
+                    const authorEl = document.getElementById('modAuthor');
+                    const catEl = document.getElementById('modCategory');
+                    const dlEl = document.getElementById('modDownloads');
 
-            async function updateCarousel() {
-                const mod = mods[currentIndex];
-                const imgEl = document.getElementById('mod-image');
-                const detailsDiv = document.getElementById('mod-details');
-                
-                // Reset image to blurred thumbnail placeholder
-                imgEl.className = 'mod-image loading';
-                imgEl.src = mod.image_url; 
-
-                // Fill text instantly
-                document.getElementById('mod-title').innerText = mod.title;
-                document.getElementById('mod-author').innerText = "by " + mod.author;
-                document.getElementById('mod-category').innerText = mod.category;
-                document.getElementById('mod-downloads').innerText = mod.downloads.toLocaleString() + " Downloads";
-                document.getElementById('mod-link').href = mod.mod_url;
-                detailsDiv.innerHTML = '<div class="loading-text">⏳ Fetching details...</div>';
-
-                try {
-                    const res = await fetch(`/mods/${mod.id}`);
-                    const fullMod = await res.json();
-                    
-                    let hasHighRes = false;
-
-                    if (fullMod.details) {
-                        const d = fullMod.details;
-                        
-                        // Check if the author actually uploaded screenshots
-                        if (d.screenshots && Array.isArray(d.screenshots) && d.screenshots.length > 0) {
-                            hasHighRes = true;
-                            const targetImage = d.screenshots[0]; 
-                            
-                            // Preload the high-res image
-                            const hiResImage = new Image();
-                            hiResImage.src = targetImage;
-                            hiResImage.onload = () => {
-                                imgEl.src = targetImage;
-                                imgEl.className = 'mod-image loaded'; 
-                            };
-                        }
-
-                        // Populate details text
-                        const rating = d.rating_average ? `⭐ <b>${d.rating_average}</b> (${d.rating_count} votes)` : "⭐ Unrated";
-                        const subs = d.subscriptions ? `👥 <b>${d.subscriptions.toLocaleString()}</b> Subs` : "👥 0 Subs";
-                        const version = d.current_version_name ? `📦 v${d.current_version_name}` : "";
-                        
-                        detailsDiv.innerHTML = `
-                            <div style="display:flex; justify-content:space-between;">
-                                <span>${rating}</span>
-                                <span>${subs}</span>
-                            </div>
-                            <div style="color:#888; font-size:0.8rem; margin-top:4px;">
-                                ${version} ${d.first_release_date ? `• Released: ${d.first_release_date.split('T')[0]}` : ''}
-                            </div>
-                        `;
-                    } else {
-                         detailsDiv.innerHTML = '<div class="loading-text">No extra details indexed yet.</div>';
-                    }
-
-                    // If the mod has no screenshots, keep it in cinematic thumbnail mode
-                    if (!hasHighRes) {
-                        setTimeout(() => {
+                    function render(mod) {
+                        titleEl.textContent = mod.title;
+                        authorEl.textContent = 'by ' + mod.author;
+                        catEl.textContent = mod.category;
+                        dlEl.textContent = (mod.downloads || 0).toLocaleString() + ' downloads';
+                        imgEl.className = 'mod-image loading';
+                        if (mod.image_url) {
+                            imgEl.src = mod.image_url;
+                            imgEl.onload = () => { imgEl.className = 'mod-image loaded'; };
+                            imgEl.onerror = () => { imgEl.className = 'mod-image thumbnail-mode'; };
+                        } else {
+                            imgEl.removeAttribute('src');
                             imgEl.className = 'mod-image thumbnail-mode';
-                        }, 300); 
+                        }
                     }
 
+                    render(mods[0]);
+                    setInterval(() => {
+                        idx = (idx + 1) % mods.length;
+                        render(mods[idx]);
+                    }, 4000);
                 } catch (e) {
-                    imgEl.className = 'mod-image thumbnail-mode';
-                    detailsDiv.innerHTML = '<div class="loading-text">Failed to load details.</div>';
+                    console.error(e);
                 }
             }
-
-            function changeMod(direction) {
-                currentIndex += direction;
-                if (currentIndex >= mods.length) currentIndex = 0;
-                if (currentIndex < 0) currentIndex = mods.length - 1;
-                
-                document.getElementById('mod-image').className = 'mod-image'; // Fade out
-                setTimeout(() => updateCarousel(), 300);
-            }
-
-            function startAutoPlay() {
-                autoPlayTimer = setInterval(() => {
-                    if (!isHovered) changeMod(1);
-                }, 6000); 
-            }
-
-            const card = document.getElementById('carousel');
-            card.addEventListener('mouseenter', () => isHovered = true);
-            card.addEventListener('mouseleave', () => isHovered = false);
-
-            fetchMods();
+            loadCarousel();
         </script>
         <script>
           window.va = window.va || function () { (window.vaq = window.vaq || []).push(arguments); };
@@ -1075,6 +1069,7 @@ def mod_carousel():
     </body>
     </html>
     """
+
 
 @app.get("/widget", response_class=HTMLResponse, include_in_schema=False)
 def widget_html():
@@ -1186,7 +1181,7 @@ def widget_html():
                 <span>Random Mod</span>
                 <span class="widget-status">Live Index</span>
             </div>
-            
+
             <div class="mod-content">
                 <img id="mod-img" class="mod-img" src="" alt="Mod Thumbnail" referrerpolicy="no-referrer">
                 <div class="mod-info">
@@ -1194,7 +1189,7 @@ def widget_html():
                     <p class="mod-author" id="mod-author">by ...</p>
                 </div>
             </div>
-            
+
             <div class="widget-footer">
                 <span id="mod-downloads">0 Downloads</span>
                 <span id="mod-count">...</span>
@@ -1218,13 +1213,13 @@ def widget_html():
 
                     if (modData.data && modData.data.length > 0) {
                         const randomMod = modData.data[0];
-                        
+
                         document.getElementById('mod-img').src = randomMod.image_url || 'https://www.beamng.com/styles/uix/xenresource/resource_icon.png';
                         document.getElementById('mod-title').innerText = randomMod.title;
                         document.getElementById('mod-author').innerText = "by " + randomMod.author;
                         document.getElementById('mod-downloads').innerText = randomMod.downloads.toLocaleString() + " Downloads";
                     }
-                    
+
                     if (totalMods) {
                         document.getElementById('mod-count').innerText = totalMods.toLocaleString() + " Mods Indexed";
                     }
@@ -1232,13 +1227,14 @@ def widget_html():
                     console.error("Widget failed to load data", e);
                 }
             }
-            
+
             updateWidget();
-             setInterval(updateWidget, 10000); 
-        </script>   
-        </body>
+            setInterval(updateWidget, 10000);
+        </script>
+    </body>
     </html>
     """
+
 
 @app.get("/widget.js", response_class=PlainTextResponse, include_in_schema=False)
 def widget_script():
@@ -1247,7 +1243,7 @@ def widget_script():
     (function() {
         const container = document.createElement('div');
         container.id = 'beamng-api-widget';
-        
+
         const iframe = document.createElement('iframe');
         iframe.src = 'https://beamng-api.neondoesstuff.com/widget';
         iframe.style.width = '322px'; // 320px + borders
@@ -1256,16 +1252,18 @@ def widget_script():
         iframe.style.overflow = 'hidden';
         iframe.style.background = 'transparent';
         iframe.scrolling = 'no';
-        
+
         container.appendChild(iframe);
         document.currentScript.parentNode.insertBefore(container, document.currentScript.nextSibling);
     })();
     """
-    
+
+
 @app.get("/favicon.ico", include_in_schema=False)
 async def favicon():
     svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><text y=".9em" font-size="90">🏗️</text></svg>'
     return Response(content=svg, media_type="image/svg+xml")
+
 
 @app.get("/mods/{mod_id}", summary="Get a single mod by ID")
 async def get_mod(request: Request, mod_id: int):
