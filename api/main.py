@@ -15,11 +15,13 @@ from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse,
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from psycopg.rows import dict_row
 from dotenv import load_dotenv
+import logging, time
+
 
 load_dotenv()
 
 app = FastAPI(title="BeamNG Mod API", docs_url=None, redoc_url=None)
-
+logger = logging.getLogger("uvicorn.access")
 
 def pretty_json_response(content, headers=None):
     return Response(
@@ -28,7 +30,11 @@ def pretty_json_response(content, headers=None):
         headers=headers,
     )
 
-
+@app.middleware("http")
+async def log_requests(request, call_next):
+    response = await call_next(request)
+    logger.info(f"{request.client.host} {request.method} {request.url.path} {response.status_code}")
+    return response
 # Enable CORS for public access
 app.add_middleware(
     CORSMiddleware,
