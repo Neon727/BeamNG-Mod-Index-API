@@ -4,6 +4,7 @@ from pydantic import BaseModel
 class ModDetails(BaseModel):
     subscriptions: Optional[int] = 0
     rating_average: Optional[float] = None
+    rating_count: Optional[int] = None
     first_release_date: Optional[str] = None
     current_version_name: Optional[str] = None
     download_url: Optional[str] = None
