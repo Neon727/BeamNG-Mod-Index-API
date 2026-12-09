@@ -21,7 +21,7 @@ jobs:
 
       - name: Install Ollama and pull a lightweight coding model
         run: |
-          curl -fsSL https://ollama.com | sh
+          curl -fsSL https://ollama.com/install.sh | sh
           ollama serve &
           sleep 5
           ollama pull qwen2.5-coder:3b
@@ -112,7 +112,6 @@ jobs:
                   if not raw_title:
                       continue
 
-                  # Prefix the title with the file path so issues stay organized
                   full_title = f"[{path}] {raw_title}"
 
                   if full_title not in existing_titles:
