@@ -93,9 +93,14 @@ class BeamNGClient:
                 
         return outdated_mods
 
-    def search(self, query: str) -> List[Mod]:
+    def search(self, query: str, include_details: bool = False) -> List[Mod]:
         res = self._request("/mods/search", params={"q": query})
-        return [Mod(**m) for m in res.get("data", [])]
+        mods = [Mod(**m) for m in res.get("data", [])]
+        
+        if include_details:
+            with ThreadPoolExecutor(max_workers=10) as executor:
+                mods = list(executor.map(lambda m: self.get_mod(m.id), mods))
+        return mods
 
     def get_stats(self) -> StatsResponse:
         return StatsResponse(**self._request("/stats"))
@@ -259,9 +264,13 @@ class AsyncBeamNGClient:
         res = await self.get_mods(page=random_page, limit=1)
         return res.data[0] if res.data else await self.get_random_mod()
 
-    async def search(self, query: str) -> List[Mod]:
+    async def search(self, query: str, include_details: bool = False) -> List[Mod]:
         res = await self._request("/mods/search", params={"q": query})
-        return [Mod(**m) for m in res.get("data", [])]
+        mods = [Mod(**m) for m in res.get("data", [])]
+        
+        if include_details:
+            mods = await asyncio.gather(*(self.get_mod(m.id) for m in mods))
+        return mods
 
     async def get_stats(self) -> StatsResponse:
         return StatsResponse(**await self._request("/stats"))
