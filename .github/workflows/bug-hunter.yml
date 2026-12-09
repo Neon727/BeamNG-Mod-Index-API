@@ -128,3 +128,4 @@ jobs:
                       print(f"  -> Skipping duplicate: {full_title}")
 
           print(f"Done! Created {total_created} new issue(s).")
+          EOF
