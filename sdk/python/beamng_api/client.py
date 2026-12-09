@@ -4,7 +4,8 @@ import asyncio
 import random
 import os
 import csv
-from typing import Optional, Generator, List, Dict
+import sys
+from typing import Optional, Generator, List, Dict, Callable
 from tqdm import tqdm
 from concurrent.futures import ThreadPoolExecutor
 
@@ -147,20 +148,47 @@ class BeamNGClient:
             page += 1
             time.sleep(delay)
 
-    def download_mod(self, mod_id: int, save_directory: str = ".") -> str:
+       def download_mod(
+        self, 
+        mod_id: int, 
+        save_directory: str = ".", 
+        progress_callback: Optional[Callable[[int, int, float], None]] = None
+    ) -> str:
         mod = self.get_mod(mod_id)
         if not mod.details or not mod.details.download_url:
             raise BeamNGError("No download URL available.")
+        
         safe_title = "".join([c for c in mod.title if c.isalpha() or c.isdigit() or c in ' -_']).strip()
         filepath = os.path.join(save_directory, f"{safe_title}.zip")
-        with self.client.stream("GET", mod.details.download_url) as response:
+
+        # Check if we can use tqdm (terminal exists AND no GUI callback provided)
+        use_tqdm = sys.stderr is not None and progress_callback is None
+        bar = tqdm(desc=safe_title, total=0, unit='iB', unit_scale=True, unit_divisor=1024) if use_tqdm else None
+
+        with self.client.stream("GET", mod.details.download_url, follow_redirects=True) as response:
             response.raise_for_status()
             total_size = int(response.headers.get('content-length', 0))
-            with open(filepath, 'wb') as f, tqdm(desc=safe_title, total=total_size, unit='iB', unit_scale=True) as bar:
+            
+            if bar:
+                bar.total = total_size
+
+            downloaded = 0
+            with open(filepath, 'wb') as f:
                 for data in response.iter_bytes():
                     size = f.write(data)
-                    bar.update(size)
+                    downloaded += size
+                    
+                    if bar:
+                        bar.update(size)
+                    if progress_callback:
+                        percent = (downloaded / total_size * 100) if total_size > 0 else 0
+                        progress_callback(downloaded, total_size, percent)
+                        
+        if bar:
+            bar.close()
+                    
         return filepath
+
 
     def download_multiple_mods(self, mod_ids: List[int], save_directory: str = "."):
         """Downloads multiple mods concurrently with a single master progress bar."""
@@ -275,8 +303,12 @@ class AsyncBeamNGClient:
     async def get_stats(self) -> StatsResponse:
         return StatsResponse(**await self._request("/stats"))
 
-    async def download_mod(self, mod_id: int, save_directory: str = ".") -> str:
-        """Asynchronously download a mod's .zip file directly to your PC."""
+    async def download_mod(
+        self, 
+        mod_id: int, 
+        save_directory: str = ".", 
+        progress_callback: Optional[Callable[[int, int, float], None]] = None
+    ) -> str:
         mod = await self.get_mod(mod_id)
         if not mod.details or not mod.details.download_url:
             raise BeamNGError("No download URL available for this mod.")
@@ -284,17 +316,29 @@ class AsyncBeamNGClient:
         safe_title = "".join([c for c in mod.title if c.isalpha() or c.isdigit() or c in ' -_']).strip()
         filepath = os.path.join(save_directory, f"{safe_title}.zip")
 
-        # Use httpx's async stream for memory-efficient downloading
-        async with self.client.stream("GET", mod.details.download_url) as response:
+        use_tqdm = sys.stderr is not None and progress_callback is None
+        bar = tqdm(desc=safe_title, total=0, unit='iB', unit_scale=True, unit_divisor=1024) if use_tqdm else None
+
+        async with self.client.stream("GET", mod.details.download_url, follow_redirects=True) as response:
             response.raise_for_status()
             total_size = int(response.headers.get('content-length', 0))
             
-            with open(filepath, 'wb') as f, tqdm(
-                desc=safe_title, total=total_size, unit='iB', unit_scale=True, unit_divisor=1024,
-            ) as bar:
-                # Iterate over the bytes asynchronously
+            if bar:
+                bar.total = total_size
+
+            downloaded = 0
+            with open(filepath, 'wb') as f:
                 async for data in response.aiter_bytes():
                     size = f.write(data)
-                    bar.update(size)
+                    downloaded += size
+                    
+                    if bar:
+                        bar.update(size)
+                    if progress_callback:
+                        percent = (downloaded / total_size * 100) if total_size > 0 else 0
+                        progress_callback(downloaded, total_size, percent)
+                        
+        if bar:
+            bar.close()
                     
         return filepath
