@@ -30,7 +30,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: release-dists
-          path: sdk/dist/ # <--- CHANGED: Grab the built files from the sdk folder
+          path: sdk/python/dist/ # <--- CHANGED: Grab the built files from the sdk folder
 
   pypi-publish:
     if: github.event_name == 'workflow_dispatch' || startsWith(github.event.release.tag_name, 'sdk')
