@@ -1,0 +1,131 @@
+name: Daily Local AI Bug Hunter
+
+on:
+  schedule:
+    # Runs once a day at 04:20 UTC (6:20 PM HST)
+    - cron: '20 4 * * *'
+  # Lets you test it immediately from the Actions tab
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  local-ai-review:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install Ollama and pull a lightweight coding model
+        run: |
+          curl -fsSL https://ollama.com | sh
+          ollama serve &
+          sleep 5
+          ollama pull qwen2.5-coder:3b
+
+      - name: Scan Python files one-by-one and create GitHub Issues
+        env:
+          GH_TOKEN: \${{ secrets.GITHUB_TOKEN }}
+        run: |
+          python3 - << 'EOF'
+          import json
+          import subprocess
+          import urllib.request
+          from pathlib import Path
+
+          IGNORE_DIRS = {".git", ".github", "venv", ".venv", "__pycache__", "node_modules", "tests"}
+
+          # Ensure 'automated' label exists before creating issues
+          subprocess.run(
+              ["gh", "label", "create", "automated", "--description", "AI bug scan", "--color", "ededed"],
+              stderr=subprocess.DEVNULL
+          )
+
+          # Fetch all currently open issue titles once so we don't repeat API calls
+          open_issues_proc = subprocess.run(
+              ["gh", "issue", "list", "--state", "open", "--limit", "500", "--json", "title"],
+              capture_output=True, text=True
+          )
+          existing_titles = {item["title"] for item in json.loads(open_issues_proc.stdout or "[]")}
+
+          py_files = [
+              p for p in Path(".").rglob("*.py")
+              if not any(part in IGNORE_DIRS for part in p.parts)
+          ]
+
+          if not py_files:
+              print("No Python files found.")
+              exit(0)
+
+          total_created = 0
+
+          for path in py_files:
+              try:
+                  content = path.read_text(encoding="utf-8")
+              except Exception as e:
+                  print(f"Skipping {path}: {e}")
+                  continue
+
+              if not content.strip():
+                  continue
+
+              print(f"Scanning {path}...")
+
+              prompt = (
+                  f"You are a senior Python engineer reviewing `{path}`. "
+                  "Find ONLY genuine bugs, crashes, unhandled edge cases, or security flaws in this file. "
+                  "Ignore style, formatting, or missing docstrings. "
+                  "Reply ONLY with a JSON object containing a 'bugs' list, where each item "
+                  "has 'title' (short bug summary) and 'description' (explanation and fix). "
+                  "If there are no bugs, reply {\"bugs\": []}.\n\n"
+                  f"```python\n{content[:12000]}\n```"
+              )
+
+              payload = json.dumps({
+                  "model": "qwen2.5-coder:3b",
+                  "prompt": prompt,
+                  "format": "json",
+                  "stream": False,
+                  "options": {"temperature": 0.1}
+              }).encode("utf-8")
+
+              req = urllib.request.Request(
+                  "http://localhost:11434/api/generate",
+                  data=payload,
+                  headers={"Content-Type": "application/json"}
+              )
+
+              try:
+                  with urllib.request.urlopen(req, timeout=180) as resp:
+                      raw_response = json.loads(resp.read().decode("utf-8"))["response"]
+                  bugs = json.loads(raw_response).get("bugs", [])
+              except Exception as e:
+                  print(f"Failed to parse model response for {path}: {e}")
+                  continue
+
+              for bug in bugs:
+                  raw_title = bug.get("title", "").strip()
+                  body = bug.get("description", "").strip()
+                  if not raw_title:
+                      continue
+
+                  # Prefix the title with the file path so issues stay organized
+                  full_title = f"[{path}] {raw_title}"
+
+                  if full_title not in existing_titles:
+                      print(f"  -> Creating issue: {full_title}")
+                      subprocess.run([
+                          "gh", "issue", "create",
+                          "--title", full_title,
+                          "--body", f"**File:** `{path}`\n\n{body}",
+                          "--label", "bug,automated"
+                      ], check=True)
+                      existing_titles.add(full_title)
+                      total_created += 1
+                  else:
+                      print(f"  -> Skipping duplicate: {full_title}")
+
+          print(f"Done! Created {total_created} new issue(s).")
