@@ -106,7 +106,7 @@ def get_db_path() -> str:
 
     raw_db_url = (
         f"https://raw.githubusercontent.com/{GITHUB_REPO}/"
-        f"{GITHUB_BRANCH}/databases/mods.db"
+        f"database/mods.db"
     )
 
     tmp_download = f"{TMP_DB_PATH}.{os.getpid()}.tmp"
@@ -757,6 +757,7 @@ async def custom_redoc_html():
 def robots_txt():
     return """User-agent: *
 Allow: /
+Allow: /docs
 Disallow: /mods/
 Disallow: /mods/all
 Disallow: /dev
@@ -770,6 +771,7 @@ def read_root():
         "status": "online",
         "documentation": "Visit /docs for interactive Swagger UI",
         "repo": "https://github.com/Neon727/BeamNG-Mod-Index-API",
+        "wiki": "https://github.com/Neon727/BeamNG-Mod-Index-API/wiki"
         "by": "Neon (https://neondoesstuff.com)",
         "Python SDK": "pip install beamng-mod-api-wrapper",
         "available_endpoints": {
