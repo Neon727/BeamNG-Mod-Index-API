@@ -77,21 +77,27 @@ jobs:
           path: databases/mods.db
           retention-days: 3
       
-      - name: Commit and push updated database
+      - name: Push Database to Orphan Branch
         run: |
           git config --local user.email "action@github.com"
           git config --local user.name "GitHub Action"
           
-          # 1. Temporarily move the newly scraped DB out of the way
-          mv databases/mods.db databases/mods_new.db
+          # 1. Move the newly scraped DB out of the way
+          mv databases/mods.db /tmp/mods.db
           
-          # 2. Pull the latest code/DB from GitHub
-          git pull origin main
+          # 2. Fetch the existing orphan branch if it exists
+          git fetch origin database || true
           
-          # 3. Overwrite the old DB with your brand-new one
-          mv databases/mods_new.db databases/mods.db
+          # 3. Checkout the orphan branch (or create it if it doesn't exist)
+          git checkout database || git checkout --orphan database
           
-          # 4. Commit and push!
-          git add databases/mods.db
-          git commit -m "chore: auto-update mods database via scheduled scraper [skip ci]" || echo "No changes to commit"
-          git push
+          # 4. Remove ALL files from the staging area (we only want the DB)
+          git rm -rf . --quiet
+          
+          # 5. Copy the new DB in
+          cp /tmp/mods.db mods.db
+          git add mods.db
+          
+          # 6. Amend the commit (overwrite the old one) and force push
+          git commit --amend -m "Update database [skip ci]" || git commit -m "Initial database commit"
+          git push origin database --force
