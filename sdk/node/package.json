@@ -1,0 +1,21 @@
+{
+  "name": "beamng-mod-api",
+  "version": "1.0.0",
+  "description": "A TypeScript/JavaScript SDK for the community-built BeamNG Mod Index API",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc",
+    "prepublishOnly": "npm run build"
+  },
+  "keywords": ["beamng", "beamng.drive", "api", "mods", "sdk"],
+  "author": "Neon",
+  "license": "MIT",
+  "devDependencies": {
+    "typescript": "^5.0.0",
+    "@types/node": "^20.0.0"
+  }
+}
