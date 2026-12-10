@@ -20,7 +20,29 @@ import logging, time
 
 load_dotenv()
 
-app = FastAPI(title="BeamNG Mod API", docs_url=None, redoc_url=None)
+app = FastAPI(
+    title="BeamNG Mod Index API",
+    description="""
+Welcome to the **BeamNG Mod Index API** — a free, community-run REST API
+for the official BeamNG mod repository. 28,000+ mods, synced every 6 hours.
+
+## Getting started
+
+1. Grab a free API key at `/keys` (only needed for `/mods/all`)
+2. Try any endpoint below anonymously (15 req/min) or curl it with the X-Api-Key header for 120 req/min.
+
+## [Wiki here](https://github.com/Neon727/BeamNG-Mod-Index-API/wiki)
+
+## Rate limits
+
+| Tier | Limit |
+|---|---|
+| Anonymous | 15 req/min per IP |
+| API key | 120 req/min per key |
+""",
+    version="1.4.0",
+)
+
 logger = logging.getLogger("uvicorn.access")
 
 def pretty_json_response(content, headers=None):
