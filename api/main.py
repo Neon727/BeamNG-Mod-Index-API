@@ -771,7 +771,7 @@ def read_root():
         "status": "online",
         "documentation": "Visit /docs for interactive Swagger UI",
         "repo": "https://github.com/Neon727/BeamNG-Mod-Index-API",
-        "wiki": "https://github.com/Neon727/BeamNG-Mod-Index-API/wiki"
+        "wiki": "https://github.com/Neon727/BeamNG-Mod-Index-API/wiki",
         "by": "Neon (https://neondoesstuff.com)",
         "Python SDK": "pip install beamng-mod-api-wrapper",
         "available_endpoints": {
