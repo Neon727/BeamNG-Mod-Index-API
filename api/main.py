@@ -11,12 +11,11 @@ import psycopg
 from fastapi import Depends, FastAPI, Form, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.openapi.docs import get_redoc_html, get_swagger_ui_html
-from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse, Response
+from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse, Response, JSONResponse
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from psycopg.rows import dict_row
 from dotenv import load_dotenv
 import logging, time
-
 
 load_dotenv()
 
@@ -24,12 +23,12 @@ app = FastAPI(
     title="BeamNG Mod Index API",
     description="""
 Welcome to the **BeamNG Mod Index API** — a free, community-run REST API
-for the official BeamNG mod repository. 28,000+ mods, synced every 6 hours.
+for the official BeamNG mod repository. 29,000+ mods, synced every 6 hours.
 
 ## Getting started
 
 1. Grab a free API key at `/keys` (only needed for `/mods/all`)
-2. Try any endpoint below anonymously (15 req/min) or curl it with the X-Api-Key header for 120 req/min.
+2. Try any endpoint below anonymously (15 req/min) or curl it with the X-API-Key header for 120 req/min.
 
 ## [Wiki here](https://github.com/Neon727/BeamNG-Mod-Index-API/wiki)
 
@@ -40,7 +39,7 @@ for the official BeamNG mod repository. 28,000+ mods, synced every 6 hours.
 | Anonymous | 15 req/min per IP |
 | API key | 120 req/min per key |
 """,
-    version="1.4.0",
+    version="1.5.0", # Bumped version
 )
 
 logger = logging.getLogger("uvicorn.access")
@@ -57,6 +56,7 @@ async def log_requests(request, call_next):
     response = await call_next(request)
     logger.info(f"{request.client.host} {request.method} {request.url.path} {response.status_code}")
     return response
+
 # Enable CORS for public access
 app.add_middleware(
     CORSMiddleware,
@@ -104,6 +104,7 @@ def get_db_path() -> str:
             return TMP_DB_PATH
         raise HTTPException(status_code=500, detail="GITHUB_REPO env var is missing")
 
+    # THIS IS CORRECTLY POINTING TO THE ORPHAN BRANCH
     raw_db_url = (
         f"https://raw.githubusercontent.com/{GITHUB_REPO}/"
         f"database/mods.db"
@@ -760,15 +761,78 @@ Allow: /
 Allow: /docs
 Disallow: /mods/
 Disallow: /mods/all
+Disallow: /widget
+Disallow: /carousel
 Disallow: /dev
 """
 
 
 @app.get("/", summary="API Root & Health Check")
-def read_root():
+def read_root(request: Request):
+    # 1. Fetch the total mod count safely
+    total_mods = 0
+    try:
+        conn = get_db()
+        cursor = conn.cursor()
+        cursor.execute("SELECT COUNT(*) FROM mods")
+        total_mods = cursor.fetchone()[0]
+        conn.close()
+    except Exception:
+        pass  # Fallback to 0 if DB fails so the health check doesn't crash
+
+    # 2. Check if the client wants HTML
+    accept_header = request.headers.get("accept", "")
+    
+    if "text/html" in accept_header:
+        return HTMLResponse(f"""
+        <!DOCTYPE html>
+        <html>
+            <head>
+                <title>BeamNG Mod Index API - {total_mods:,} Mods</title>
+                <meta name="description" content="A free, community-built REST API for the BeamNG.drive mod repository. Search {total_mods:,} mods, get metadata, and direct download links.">
+                <meta property="og:title" content="BeamNG Mod Index API">
+                <meta property="og:description" content="Indexing {total_mods:,} mods with direct download links.">
+                <style>
+                    body {{ font-family: system-ui, -apple-system, sans-serif; background: #0f1115; color: white; text-align: center; padding: 50px; }}
+                    h1 {{ color: #F0C040; font-size: 3rem; margin-bottom: 10px; }}
+                    p {{ color: #a0a0a0; font-size: 1.2rem; max-width: 600px; margin: 0 auto 20px auto; }}
+                    
+                    /* Badges */
+                    .badges {{ display: flex; justify-content: center; gap: 10px; margin-bottom: 30px; }}
+                    .badge {{ background: #1a202a; border: 1px solid #333; padding: 6px 12px; border-radius: 20px; font-size: 0.85rem; font-weight: bold; color: #4caf50; }}
+                    .badge.blue {{ color: #3b82f6; }}
+                    
+                    a {{ color: #4caf50; font-weight: bold; text-decoration: none; font-size: 1.1rem; }}
+                    a:hover {{ text-decoration: underline; }}
+                    .box {{ background: #1a202a; padding: 20px; border-radius: 8px; display: inline-block; margin-top: 20px; border: 1px solid #333; }}
+                    pre {{ margin: 0; font-family: monospace; color: #4caf50; font-size: 1.1rem; }}
+                </style>
+            </head>
+            <body>
+                <h1>BeamNG Mod Index API</h1>
+                <p>The unofficial, community-built API indexing {total_mods:,}+ mods from the official BeamNG repository.</p>
+                
+                <div class="badges">
+                    <span class="badge">📦 {total_mods:,} Mods Indexed</span>
+                    <span class="badge blue">🌐 CORS Enabled</span>
+                </div>
+
+                <a href="/docs">View Interactive Documentation &rarr;</a>
+                
+                <br><br>
+                <div class="box">
+                    <pre>pip install beamng-mod-api-wrapper</pre>
+                </div>
+            </body>
+        </html>
+        """)
+    
+    # 3. If it's an API client, return the JSON dictionary
     return pretty_json_response({
         "message": "Welcome to the BeamNG Mod Index API!",
         "status": "online",
+        "total_mods_indexed": total_mods,
+        "cors": "enabled",
         "documentation": "Visit /docs for interactive Swagger UI",
         "repo": "https://github.com/Neon727/BeamNG-Mod-Index-API",
         "wiki": "https://github.com/Neon727/BeamNG-Mod-Index-API/wiki",
@@ -783,9 +847,8 @@ def read_root():
             "get_api_key": "/keys",
         },
         "anonymous_rate_limit": "15 requests per minute per IP",
-        "authenticated_read_limit": "120 requests per minute per API key",
+        "authenticated_read_limit": "120 requests per minute per key",
     })
-
 
 @app.get("/categories", summary="Get all categories and their mod counts")
 async def get_categories(request: Request):
