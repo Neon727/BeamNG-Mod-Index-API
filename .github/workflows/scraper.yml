@@ -40,6 +40,13 @@ jobs:
           python -m pip install --upgrade pip
           pip install httpx beautifulsoup4
 
+      - name: Download existing database
+        run: |
+          mkdir -p databases
+          # Fetch the latest DB from the orphan branch. 
+          # The -f flag means "fail silently if it doesn't exist", which prevents errors on the very first run.
+          curl -L -f -o databases/mods.db https://raw.githubusercontent.com/${{ github.repository }}/database/mods.db || echo "No existing database found. Creating a new one."
+
       - name: Run multi-category scraper
         run: python scraper.py
 
