@@ -778,7 +778,7 @@ def read_root(request: Request):
         total_mods = cursor.fetchone()[0]
         conn.close()
     except Exception:
-        pass  # Fallback to 0 if DB fails so the health check doesn't crash
+        pass
 
     # 2. Check if the client wants HTML
     accept_header = request.headers.get("accept", "")
@@ -793,9 +793,9 @@ def read_root(request: Request):
                 <meta property="og:title" content="BeamNG Mod Index API">
                 <meta property="og:description" content="Indexing {total_mods:,} mods with direct download links.">
                 <style>
-                    body {{ font-family: system-ui, -apple-system, sans-serif; background: #0f1115; color: white; text-align: center; padding: 50px; }}
-                    h1 {{ color: #F0C040; font-size: 3rem; margin-bottom: 10px; }}
-                    p {{ color: #a0a0a0; font-size: 1.2rem; max-width: 600px; margin: 0 auto 20px auto; }}
+                    body {{ font-family: system-ui, -apple-system, sans-serif; background: #0f1115; color: white; padding: 40px 20px; display: flex; flex-direction: column; align-items: center; }}
+                    h1 {{ color: #F0C040; font-size: 3rem; margin-bottom: 10px; text-align: center; }}
+                    p.subtitle {{ color: #a0a0a0; font-size: 1.2rem; max-width: 600px; margin: 0 auto 20px auto; text-align: center; }}
                     
                     /* Badges */
                     .badges {{ display: flex; justify-content: center; gap: 10px; margin-bottom: 30px; }}
@@ -804,13 +804,44 @@ def read_root(request: Request):
                     
                     a {{ color: #4caf50; font-weight: bold; text-decoration: none; font-size: 1.1rem; }}
                     a:hover {{ text-decoration: underline; }}
-                    .box {{ background: #1a202a; padding: 20px; border-radius: 8px; display: inline-block; margin-top: 20px; border: 1px solid #333; }}
+                    .box {{ background: #1a202a; padding: 20px; border-radius: 8px; display: inline-block; margin-bottom: 30px; border: 1px solid #333; }}
                     pre {{ margin: 0; font-family: monospace; color: #4caf50; font-size: 1.1rem; }}
+
+                    /* Search Interface */
+                    .search-container {{ width: 100%; max-width: 900px; background: #1a202a; border: 1px solid #333; border-radius: 12px; overflow: hidden; display: flex; flex-direction: column; box-shadow: 0 10px 30px rgba(0,0,0,0.5); }}
+                    .search-header {{ padding: 15px; background: #151a22; border-bottom: 1px solid #333; display: flex; gap: 10px; }}
+                    .search-input {{ flex-grow: 1; background: #0f1115; border: 1px solid #333; color: white; padding: 12px 15px; border-radius: 6px; font-size: 1rem; outline: none; }}
+                    .search-input:focus {{ border-color: #F0C040; }}
+                    .search-btn {{ background: #F0C040; color: #000; font-weight: bold; border: none; padding: 0 20px; border-radius: 6px; cursor: pointer; transition: 0.2s; }}
+                    .search-btn:hover {{ background: #e3b53b; }}
+                    
+                    .search-body {{ display: flex; height: 400px; }}
+                    .results-list {{ width: 40%; border-right: 1px solid #333; overflow-y: auto; background: #1a202a; }}
+                    .result-item {{ padding: 15px; border-bottom: 1px solid #2a2a2a; cursor: pointer; transition: 0.2s; display: flex; align-items: center; gap: 15px; }}
+                    .result-item:hover {{ background: #252e3b; }}
+                    .result-img {{ width: 40px; height: 40px; border-radius: 6px; object-fit: cover; background: #333; }}
+                    .result-title {{ font-weight: bold; font-size: 0.95rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }}
+                    .result-author {{ font-size: 0.8rem; color: #a0a0a0; }}
+                    
+                    .details-pane {{ width: 60%; padding: 25px; overflow-y: auto; background: #181d26; }}
+                    .details-placeholder {{ color: #666; text-align: center; margin-top: 100px; font-style: italic; }}
+                    .detail-title {{ font-size: 1.5rem; color: #F0C040; margin: 0 0 5px 0; }}
+                    .detail-author {{ color: #a0a0a0; margin-bottom: 15px; }}
+                    .detail-stats {{ display: flex; gap: 15px; margin-bottom: 15px; font-size: 0.9rem; }}
+                    .stat-pill {{ background: #252e3b; padding: 4px 10px; border-radius: 20px; font-weight: bold; color: #4caf50; }}
+                    .detail-link {{ display: inline-block; background: #4caf50; color: #000; padding: 10px 15px; border-radius: 6px; text-decoration: none; font-weight: bold; margin-top: 10px; }}
+                    .detail-link:hover {{ background: #5cd661; }}
+                    
+                    /* Scrollbar */
+                    ::-webkit-scrollbar {{ width: 8px; }}
+                    ::-webkit-scrollbar-track {{ background: #0f1115; }}
+                    ::-webkit-scrollbar-thumb {{ background: #333; border-radius: 4px; }}
+                    ::-webkit-scrollbar-thumb:hover {{ background: #555; }}
                 </style>
             </head>
             <body>
                 <h1>BeamNG Mod Index API</h1>
-                <p>The unofficial, community-built API indexing {total_mods:,}+ mods from the official BeamNG repository.</p>
+                <p class="subtitle">The unofficial, community-built API indexing {total_mods:,}+ mods from the official BeamNG repository.</p>
                 
                 <div class="badges">
                     <span class="badge">📦 {total_mods:,} Mods Indexed</span>
@@ -819,10 +850,99 @@ def read_root(request: Request):
 
                 <a href="/docs">View Interactive Documentation &rarr;</a>
                 
-                <br><br>
+                <br>
                 <div class="box">
                     <pre>pip install beamng-mod-api-wrapper</pre>
                 </div>
+
+                <!-- SEARCH INTERFACE -->
+                <div class="search-container">
+                    <div class="search-header">
+                        <input type="text" id="searchInput" class="search-input" placeholder="Search for mods (e.g., 'civetta', 'honda')...">
+                        <button id="searchBtn" class="search-btn">Search</button>
+                    </div>
+                    <div class="search-body">
+                        <div class="results-list" id="resultsList">
+                            <div class="details-placeholder">Search to see results</div>
+                        </div>
+                        <div class="details-pane" id="detailsPane">
+                            <div class="details-placeholder">Click a mod to view details</div>
+                        </div>
+                    </div>
+                </div>
+
+                <script>
+                    const searchInput = document.getElementById('searchInput');
+                    const searchBtn = document.getElementById('searchBtn');
+                    const resultsList = document.getElementById('resultsList');
+                    const detailsPane = document.getElementById('detailsPane');
+
+                    // Trigger search on Enter key
+                    searchInput.addEventListener('keypress', (e) => {{
+                        if (e.key === 'Enter') searchBtn.click();
+                    }});
+
+                    searchBtn.addEventListener('click', async () => {{
+                        const query = searchInput.value.trim();
+                        if (!query) return;
+
+                        resultsList.innerHTML = '<div class="details-placeholder">Searching...</div>';
+                        detailsPane.innerHTML = '<div class="details-placeholder">Click a mod to view details</div>';
+
+                        try {{
+                            const res = await fetch(`/mods/search?q=${{encodeURIComponent(query)}}`);
+                            const data = await res.json();
+
+                            if (!data.data || data.data.length === 0) {{
+                                resultsList.innerHTML = '<div class="details-placeholder">No mods found</div>';
+                                return;
+                            }}
+
+                            resultsList.innerHTML = '';
+                            data.data.forEach(mod => {{
+                                const el = document.createElement('div');
+                                el.className = 'result-item';
+                                el.innerHTML = `
+                                    <img class="result-img" src="${{mod.image_url}}" onerror="this.src='https://www.beamng.com/styles/uix/xenresource/resource_icon.png'">
+                                    <div style="overflow: hidden;">
+                                        <div class="result-title">${{mod.title}}</div>
+                                        <div class="result-author">by ${{mod.author}}</div>
+                                    </div>
+                                `;
+                                el.onclick = () => loadDetails(mod.id);
+                                resultsList.appendChild(el);
+                            }});
+                        }} catch (e) {{
+                            resultsList.innerHTML = '<div class="details-placeholder">API Error</div>';
+                        }}
+                    }});
+
+                    async function loadDetails(id) {{
+                        detailsPane.innerHTML = '<div class="details-placeholder">Loading details...</div>';
+                        try {{
+                            const res = await fetch(`/mods/${{id}}`);
+                            const mod = await res.json();
+                            
+                            const version = mod.details && mod.details.current_version_name ? mod.details.current_version_name : 'Unknown';
+                            const rating = mod.details && mod.details.rating_average ? `⭐ ${{mod.details.rating_average}}` : '⭐ Unrated';
+                            const downloadUrl = mod.details && mod.details.download_url ? mod.details.download_url : mod.mod_url;
+
+                            detailsPane.innerHTML = `
+                                <h2 class="detail-title">${{mod.title}}</h2>
+                                <div class="detail-author">by ${{mod.author}}</div>
+                                <div class="detail-stats">
+                                    <span class="stat-pill">${{mod.category.toUpperCase()}}</span>
+                                    <span class="stat-pill">${{mod.downloads.toLocaleString()}} Downloads</span>
+                                    <span class="stat-pill">${{rating}}</span>
+                                    <span class="stat-pill">v${{version}}</span>
+                                </div>
+                                <a href="${{downloadUrl}}" target="_blank" class="detail-link">Download Mod</a>
+                            `;
+                        }} catch (e) {{
+                            detailsPane.innerHTML = '<div class="details-placeholder">Error loading details</div>';
+                        }}
+                    }}
+                </script>
             </body>
         </html>
         """)
@@ -849,7 +969,7 @@ def read_root(request: Request):
         "anonymous_rate_limit": "15 requests per minute per IP",
         "authenticated_read_limit": "120 requests per minute per key",
     })
-
+    
 @app.get("/categories", summary="Get all categories and their mod counts")
 async def get_categories(request: Request):
     await enforce_read_limit(request)
