@@ -66,59 +66,75 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+def serve_troll_page():
+    shitty_html = """
+    <!DOCTYPE html>
+    <html>
+    <head>
+        <title>ERROR 418: I'M A TEAPOT</title>
+        <!-- 
+            Hey, whoever is reading this source code: 
+            You are burning your own compute to scrape a 32MB file.
+            Just download the DB directly: https://raw.githubusercontent.com/Neon727/BeamNG-Mod-Index-API/database/mods.db 
+            You're welcome.
+        -->
+        <style>
+            body {
+                background-color: #ff00ff;
+                background-image: url("https://web.archive.org/web/20090830000000im_/http://www.geocities.com/Area51/Zone/1111/stars.gif");
+                font-family: "Comic Sans MS", cursive, sans-serif;
+                color: #00ff00;
+                text-align: center;
+                cursor: crosshair;
+            }
+            .blink { animation: blinker 1s linear infinite; }
+            @keyframes blinker { 50% { opacity: 0; } }
+            h1 { font-size: 3rem; text-shadow: 3px 3px 0 #ff0000; }
+            .box { border: 5px dashed #ffff00; background: #000; padding: 20px; display: inline-block; margin-top: 50px; }
+            a { color: #00ffff; font-weight: bold; font-size: 1.5rem; }
+        </style>
+    </head>
+    <body>
+        <marquee behavior="alternate" scrollamount="20"><h1>🚨 BOT DETECTED 🚨</h1></marquee>
+        
+        <div class="box">
+            <h2 class="blink" style="color: #ff0000;">WARNING: YOU ARE USING A LAZY USER AGENT!</h2>
+            <p>Did you really think this would work?</p>
+            <p>Please upgrade your scraping skills (or just use the official SDKs).</p>
+            <hr>
+            <p>Since you're too lazy to write a real UA, you can just download the entire DB here:</p>
+            <a href="https://raw.githubusercontent.com/Neon727/BeamNG-Mod-Index-API/database/mods.db">
+                💾 DOWNLOAD THE 32MB DATABASE HERE 💾
+            </a>
+            <p style="color: #888; font-size: 0.8rem; margin-top: 20px;">(Yes, it's that easy. Stop hitting my API.)</p>
+        </div>
+
+        <br><br>
+        <img src="https://web.archive.org/web/20090830000000im_/http://www.geocities.com/Area51/Zone/1111/under-construction.gif">
+        <p style="color: yellow;">Site best viewed in Netscape Navigator 4.0 at 800x600 resolution</p>
+    </body>
+    </html>
+    """
+    return HTMLResponse(content=shitty_html, status_code=418)
+
 @app.middleware("http")
 async def troll_lazy_bots(request: Request, call_next):
-    user_agent = request.headers.get("user-agent", "")
+    user_agent = request.headers.get("user-agent", "").strip().lower()
     
-    # Catch the lazy Fastly botnet
-    if user_agent.strip().lower() == "mozilla/5.0":
-        shitty_html = """
-        <!DOCTYPE html>
-        <html>
-        <head>
-            <title>ERROR 418: I'M A TEAPOT</title>
-            <style>
-                body {
-                    background-color: #ff00ff;
-                    background-image: url("https://web.archive.org/web/20090830000000im_/http://www.geocities.com/Area51/Zone/1111/stars.gif");
-                    font-family: "Comic Sans MS", cursive, sans-serif;
-                    color: #00ff00;
-                    text-align: center;
-                    cursor: crosshair;
-                }
-                .blink { animation: blinker 1s linear infinite; }
-                @keyframes blinker { 50% { opacity: 0; } }
-                h1 { font-size: 3rem; text-shadow: 3px 3px 0 #ff0000; }
-                .box { border: 5px dashed #ffff00; background: #000; padding: 20px; display: inline-block; margin-top: 50px; }
-                a { color: #00ffff; font-weight: bold; font-size: 1.5rem; }
-            </style>
-        </head>
-        <body>
-            <marquee behavior="alternate" scrollamount="20"><h1>🚨 BOT DETECTED 🚨</h1></marquee>
-            
-            <div class="box">
-                <h2 class="blink" style="color: #ff0000;">WARNING: YOU ARE USING A LAZY USER AGENT!</h2>
-                <p>Did you really think <code>Mozilla/5.0</code> would work?</p>
-                <p>Please upgrade your scraping skills.</p>
-                <hr>
-                <p>Since you're too lazy to write a real UA, you can just download the entire DB here:</p>
-                <a href="https://raw.githubusercontent.com/Neon727/BeamNG-Mod-Index-API/database/mods.db">
-                    💾 DOWNLOAD THE 32MB DATABASE HERE 💾
-                </a>
-                <p style="color: #888; font-size: 0.8rem; margin-top: 20px;">(Yes, it's that easy. Stop hitting my API.)</p>
-            </div>
+    # 1. Catch missing UAs completely
+    if not user_agent:
+        return serve_troll_page()
 
-            <br><br>
-            <img src="https://web.archive.org/web/20090830000000im_/http://www.geocities.com/Area51/Zone/1111/under-construction.gif">
-            <p style="color: yellow;">Site best viewed in Netscape Navigator 4.0 at 800x600 resolution</p>
-        </body>
-        </html>
-        """
-        return HTMLResponse(content=shitty_html, status_code=418)
+    # 2. Catch exact generic "Mozilla/5.0" (the lazy spoof)
+    if user_agent == "mozilla/5.0":
+        return serve_troll_page()
 
-    # If it's a real browser or a real bot, let it through
+    # 3. Catch extremely short UAs (e.g., someone just typed "Bot" or "Test")
+    if len(user_agent) < 5:
+        return serve_troll_page()
+
+    # Let everyone else through
     return await call_next(request)
-
 
 
 GITHUB_TOKEN = os.getenv("GITHUB_TOKEN")
