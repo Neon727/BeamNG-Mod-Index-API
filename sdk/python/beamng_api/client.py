@@ -18,7 +18,7 @@ from .exceptions import BeamNGError, BeamNGRateLimitError, BeamNGNotFoundError
 class BeamNGClient:
     def __init__(self, api_key: Optional[str] = None):
         self.base_url = "https://beamng-api.neondoesstuff.com"
-        self.headers = {"User-Agent": "BeamNG-Python-SDK/1.3.2"}
+        self.headers = {"User-Agent": "BeamNG-Python-SDK/1.5.0"}
         if api_key:
             self.headers["X-API-Key"] = api_key
         
@@ -291,7 +291,7 @@ class BeamNGClient:
 class AsyncBeamNGClient:
     def __init__(self, api_key: Optional[str] = None):
         self.base_url = "https://beamng-api.neondoesstuff.com"
-        self.headers = {"User-Agent": "BeamNG-Python-SDK/1.3.2"}
+        self.headers = {"User-Agent": "BeamNG-Python-SDK/1.5.0"}
         if api_key:
             self.headers["X-API-Key"] = api_key
         self.client = httpx.AsyncClient(base_url=self.base_url, headers=self.headers, timeout=20.0, follow_redirects=True)
