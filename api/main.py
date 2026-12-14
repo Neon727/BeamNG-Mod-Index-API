@@ -825,6 +825,52 @@ async def custom_redoc_html():
 # ----------------------------
 
 
+@app.get("/llms.txt", response_class=PlainTextResponse, include_in_schema=False)
+def llms_txt():
+    return """# BeamNG Mod Index API & Python SDK
+
+Base URL: https://beamng-api.neondoesstuff.com
+Python SDK Package: pip install beamng-mod-api-wrapper
+User-Agent Header: BeamNG-Python-SDK/1.4.0
+
+## Rate Limits & Auth
+- Anonymous read limit: 15 requests/minute per IP
+- Authenticated read limit: 120 requests/minute per API key (X-API-Key or Bearer token)
+- Bulk endpoint (/mods/all): requires valid API key, 1 request/hour
+
+## Synchronous Client: BeamNGClient
+from beamng_api import BeamNGClient
+
+with BeamNGClient(api_key="bng_...") as client:
+    stats = client.get_stats()
+    mods = client.get_mods(page=1, limit=10, category="vehicles,maps", sort="downloads")
+    mod = client.get_mod(12345)
+    matches = client.search("truck")
+    outdated = client.sync_mods({12345: "1.0"})
+    client.export_to_csv(mods.data, "mods.csv")
+
+## Asynchronous Client: AsyncBeamNGClient
+import asyncio
+from beamng_api import AsyncBeamNGClient
+
+async def main():
+    async with AsyncBeamNGClient(api_key="bng_...") as client:
+        stats = await client.get_stats()
+        mods = await client.get_mods(page=1, limit=10, sort="newest")
+        batch = await client.get_multiple_mods([12345, 67890])
+
+asyncio.run(main())
+
+## Key API Endpoints
+- GET /stats — total mods and downloads
+- GET /categories — category counts
+- GET /mods — paginated list with category, exclude_category, author, sort
+- GET /mods/search?q=... — search by title
+- GET /mods/{mod_id} — single mod + details
+- GET /mods/all — full mod dump (API key required; 1 req/hr)
+- GET /keys — sign up for an API key
+"""
+
 @app.get("/robots.txt", response_class=PlainTextResponse, include_in_schema=False)
 def robots_txt():
     return """User-agent: *
