@@ -320,34 +320,50 @@ class BeamNGClient:
         safe_title = "".join([c for c in mod.title if c.isalpha() or c.isdigit() or c in ' -_']).strip() or str(mod.id)
         filepath = os.path.join(save_directory, f"{safe_title}.zip")
 
-        # Check if we can use tqdm (terminal exists AND no GUI callback provided)
         use_tqdm = sys.stderr is not None and progress_callback is None
-        bar = tqdm(desc=safe_title, total=0, unit='iB', unit_scale=True, unit_divisor=1024) if use_tqdm else None
+        bar = tqdm(desc=safe_title, total=None, unit='iB', unit_scale=True, unit_divisor=1024) if use_tqdm else None
 
-        with self.client.stream("GET", mod.details.download_url, follow_redirects=True) as response:
-            response.raise_for_status()
-            total_size = int(response.headers.get('content-length', 0))
+        dl_headers = {
+            "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36",
+            "Accept": "*/*",
+        }
+        timeout = httpx.Timeout(connect=15.0, read=30.0, write=15.0, pool=15.0)
 
-            if bar:
-                bar.total = total_size
+        try:
+            with httpx.Client(headers=dl_headers, follow_redirects=True, timeout=timeout) as dl_client:
+                with dl_client.stream("GET", mod.details.download_url) as response:
+                    response.raise_for_status()
 
-            downloaded = 0
-            with open(filepath, 'wb') as f:
-                for data in response.iter_bytes():
-                    size = f.write(data)
-                    downloaded += size
+                    ctype = (response.headers.get("content-type") or "").lower()
+                    if "text/html" in ctype:
+                        raise BeamNGError("Download URL returned HTML instead of a zip.")
 
+                    total_size = int(response.headers.get("content-length") or 0)
                     if bar:
-                        bar.update(size)
-                    if progress_callback:
-                        percent = (downloaded / total_size * 100) if total_size > 0 else 0
-                        progress_callback(downloaded, total_size, percent)
+                        bar.total = total_size or None
 
-        if bar:
-            bar.close()
+                    downloaded = 0
+                    with open(filepath, "wb") as f:
+                        for data in response.iter_raw():
+                            if not data:
+                                continue
+                            size = f.write(data)
+                            downloaded += size
+                            if bar:
+                                bar.update(size)
+                            if progress_callback:
+                                percent = (downloaded / total_size * 100) if total_size > 0 else 0
+                                progress_callback(downloaded, total_size, percent)
+        except httpx.TimeoutException as e:
+            raise BeamNGError(f"Download timed out: {e}") from e
+        except httpx.RequestError as e:
+            raise BeamNGError(f"Download request failed: {e}") from e
+        finally:
+            if bar:
+                bar.close()
 
         return filepath
-
+        
     def get_mods_by_category(
         self,
         category: str,
@@ -689,32 +705,48 @@ class AsyncBeamNGClient:
         filepath = os.path.join(save_directory, f"{safe_title}.zip")
 
         use_tqdm = sys.stderr is not None and progress_callback is None
-        bar = tqdm(desc=safe_title, total=0, unit='iB', unit_scale=True, unit_divisor=1024) if use_tqdm else None
+        bar = tqdm(desc=safe_title, total=None, unit='iB', unit_scale=True, unit_divisor=1024) if use_tqdm else None
 
-        async with self.client.stream("GET", mod.details.download_url, follow_redirects=True) as response:
-            response.raise_for_status()
-            total_size = int(response.headers.get('content-length', 0))
+        dl_headers = {
+            "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36",
+            "Accept": "*/*",
+        }
+        timeout = httpx.Timeout(connect=15.0, read=30.0, write=15.0, pool=15.0)
 
-            if bar:
-                bar.total = total_size
+        try:
+            async with httpx.AsyncClient(headers=dl_headers, follow_redirects=True, timeout=timeout) as dl_client:
+                async with dl_client.stream("GET", mod.details.download_url) as response:
+                    response.raise_for_status()
 
-            downloaded = 0
-            with open(filepath, 'wb') as f:
-                async for data in response.aiter_bytes():
-                    size = f.write(data)
-                    downloaded += size
+                    ctype = (response.headers.get("content-type") or "").lower()
+                    if "text/html" in ctype:
+                        raise BeamNGError("Download URL returned HTML instead of a zip.")
 
+                    total_size = int(response.headers.get("content-length") or 0)
                     if bar:
-                        bar.update(size)
-                    if progress_callback:
-                        percent = (downloaded / total_size * 100) if total_size > 0 else 0
-                        progress_callback(downloaded, total_size, percent)
+                        bar.total = total_size or None
 
-        if bar:
-            bar.close()
+                    downloaded = 0
+                    with open(filepath, "wb") as f:
+                        async for data in response.aiter_raw():
+                            if not data:
+                                continue
+                            size = f.write(data)
+                            downloaded += size
+                            if bar:
+                                bar.update(size)
+                            if progress_callback:
+                                percent = (downloaded / total_size * 100) if total_size > 0 else 0
+                                progress_callback(downloaded, total_size, percent)
+        except httpx.TimeoutException as e:
+            raise BeamNGError(f"Download timed out: {e}") from e
+        except httpx.RequestError as e:
+            raise BeamNGError(f"Download request failed: {e}") from e
+        finally:
+            if bar:
+                bar.close()
 
         return filepath
-
     async def download_multiple_mods(self, mod_ids: List[int], save_directory: str = ".", max_concurrency: int = 5):
         """Downloads multiple mods concurrently with a master progress bar."""
         os.makedirs(save_directory, exist_ok=True)
