@@ -9,7 +9,7 @@ from typing import Optional, Generator, List, Dict, Callable
 from tqdm import tqdm
 from concurrent.futures import ThreadPoolExecutor
 
-from .models import Mod, ModListResponse, StatsResponse
+from .models import Mod, ModListResponse, StatsResponse, CategoriesResponse, Categories
 from .exceptions import BeamNGError, BeamNGRateLimitError, BeamNGNotFoundError
 
 # ==========================================
@@ -103,6 +103,54 @@ class BeamNGClient:
                 mods = list(executor.map(lambda m: self.get_mod(m.id), mods))
         return mods
 
+    def find_mods(
+        self,
+        query: Optional[str] = None,
+        category: Optional[str] = None,
+        exclude_category: Optional[str] = None,
+        min_downloads: Optional[int] = None,
+        sort: str = "downloads",
+        page: int = 1,
+        limit: int = 50,
+    ) -> List[Mod]:
+    """One-call search + filter + sort.
+
+    - With `query`: /mods/search, then client-side category + min_downloads filter
+      and client-side sort (search endpoint doesn't sort).
+    - Without `query`: /mods with server-side sort, category, exclude_category,
+      then client-side min_downloads.
+    """
+        canonical_include = Categories.require(category) if category else None
+        canonical_exclude = Categories.require(exclude_category) if exclude_category else None
+
+        if query:
+            mods = self.search(query)
+            if canonical_include:
+                mods = [m for m in mods if (m.category or "").lower() == canonical_include]
+            if canonical_exclude:
+                mods = [m for m in mods if (m.category or "").lower() != canonical_exclude]
+        else:
+            mods = self.get_mods(
+            page=page,
+            limit=limit,
+            category=canonical_include,
+            exclude_category=canonical_exclude,
+            sort=sort,
+            ).data
+
+        if min_downloads is not None:
+            mods = [m for m in mods if (m.downloads or 0) >= min_downloads]
+
+        if query:
+            if sort == "downloads":
+                mods.sort(key=lambda m: m.downloads or 0, reverse=True)
+            elif sort == "newest":
+                mods.sort(key=lambda m: m.indexed_at or "", reverse=True)
+            elif sort == "title":
+                mods.sort(key=lambda m: (m.title or "").lower())
+
+        return mods
+    
     def get_stats(self) -> StatsResponse:
         return StatsResponse(**self._request("/stats"))
 
@@ -117,6 +165,14 @@ class BeamNGClient:
             return res.data[0]
         return self.get_random_mod()
 
+    def get_categories(self) -> CategoriesResponse:
+    """Wrap /categories. Returns counts per category."""
+        return CategoriesResponse(**self._request("/categories"))
+
+    def get_category_counts(self) -> Dict[str, int]:
+    """Convenience: {category: count}."""
+        return {c.category: c.count for c in self.get_categories().categories}
+    
     def is_mod_outdated(self, mod_id: int, local_version: str) -> bool:
         mod = self.get_mod(mod_id)
         if mod.details and mod.details.current_version_name:
@@ -189,6 +245,15 @@ class BeamNGClient:
                     
         return filepath
 
+    def get_mods_by_category(
+        self,
+        category: str,
+        page: int = 1,
+        limit: int = 50,
+        sort: str = "newest",
+    ) -> ModListResponse:
+        canonical = Categories.require(category)   # raises on typos
+        return self.get_mods(page=page, limit=limit, category=canonical, sort=sort)
 
     def download_multiple_mods(self, mod_ids: List[int], save_directory: str = "."):
         """Downloads multiple mods concurrently with a single master progress bar."""
@@ -303,6 +368,25 @@ class AsyncBeamNGClient:
     async def get_stats(self) -> StatsResponse:
         return StatsResponse(**await self._request("/stats"))
 
+    async def get_categories(self) -> CategoriesResponse:
+        return CategoriesResponse(**await self._request("/categories"))
+
+    async def get_category_counts(self) -> Dict[str, int]:
+        resp = await self.get_categories()
+        return {c.category: c.count for c in resp.categories}
+
+    async def get_mods_by_category(
+        self,
+        category: str,
+        page: int = 1,
+        limit: int = 50,
+        sort: str = "newest",
+    ) -> ModListResponse:
+        canonical = Categories.require(category)   # raises on typos
+        return await self.get_mods(page=page, limit=limit, category=canonical, sort=sort) 
+
+	
+    
     async def download_mod(
         self, 
         mod_id: int, 
