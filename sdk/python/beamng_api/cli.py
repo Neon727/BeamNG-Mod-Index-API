@@ -2,6 +2,7 @@ import argparse
 import sys
 from .client import BeamNGClient
 
+
 def main():
     parser = argparse.ArgumentParser(description="BeamNG Mod Index CLI")
     subparsers = parser.add_subparsers(dest="command")
@@ -32,7 +33,7 @@ def main():
         results = client.search(args.query)
         for mod in results[:10]:
             print(f"[{mod.id}] {mod.title} by {mod.author} ({mod.downloads:,} DLs)")
-            
+
     elif args.command == "get":
         mod = client.get_mod(args.mod_id)
         print(f"Title: {mod.title}")
@@ -47,7 +48,22 @@ def main():
             print(f"Download URL: {mod.details.download_url}")
 
     elif args.command == "download":
-        client.download_mod(args.mod_id, save_directory=args.dir)
+        def on_progress(downloaded, total, percent):
+            if total > 0:
+                mb = downloaded / (1024 * 1024)
+                total_mb = total / (1024 * 1024)
+                print(f"\rDownloading: {mb:.2f}/{total_mb:.2f} MiB ({percent:.1f}%)", end="", flush=True)
+            else:
+                mb = downloaded / (1024 * 1024)
+                print(f"\rDownloading: {mb:.2f} MiB", end="", flush=True)
+
+        filepath = client.download_mod(
+            args.mod_id,
+            save_directory=args.dir,
+            progress_callback=on_progress,
+        )
+        print(f"\nSaved to {filepath}")
+
 
 if __name__ == "__main__":
     main()
