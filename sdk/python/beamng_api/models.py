@@ -41,3 +41,53 @@ class ModListResponse(BaseModel):
 class StatsResponse(BaseModel):
     total_mods: int
     total_downloads: int
+
+
+class CategoryInfo(BaseModel):
+    category: str
+    count: int
+
+class CategoriesResponse(BaseModel):
+    categories: List[CategoryInfo]
+
+CategoryLiteral = Literal[
+    "automation", "mods_of_mods", "skins", "vehicles", "maps",
+    "ui_apps", "license_plates", "scenarios", "sounds", "track_builder",
+]
+
+class Categories:
+    """Canonical category names + typo guard.
+
+    Matches the live /categories response; update if the repo adds categories.
+    """
+    AUTOMATION: Final = "automation"
+    MODS_OF_MODS: Final = "mods_of_mods"
+    SKINS: Final = "skins"
+    VEHICLES: Final = "vehicles"
+    MAPS: Final = "maps"
+    UI_APPS: Final = "ui_apps"
+    LICENSE_PLATES: Final = "license_plates"
+    SCENARIOS: Final = "scenarios"
+    SOUNDS: Final = "sounds"
+    TRACK_BUILDER: Final = "track_builder"
+
+    ALL: Final[tuple] = (
+        AUTOMATION, MODS_OF_MODS, SKINS, VEHICLES, MAPS,
+        UI_APPS, LICENSE_PLATES, SCENARIOS, SOUNDS, TRACK_BUILDER,
+    )
+
+    @classmethod
+    def normalize(cls, value: str) -> Optional[str]:
+        """'UI Apps', 'UI Apps', 'ui-apps' -> 'ui_apps'."""
+        slug = value.strip().lower().replace(" ", "_").replace("-", "_")
+        return slug if slug in cls.ALL else None
+
+    @classmethod
+    def require(cls, value: str) -> str:
+        """Typo guard — raises on unknown category."""
+        canonical = cls.normalize(value)
+        if canonical is None:
+            raise ValueError(
+                f"Unknown category {value!r}. Valid: {', '.join(cls.ALL)}"
+            )
+        return canonical
