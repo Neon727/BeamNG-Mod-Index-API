@@ -1,4 +1,4 @@
-from typing import Optional, List
+from typing import Optional, List, Literal, Final
 from pydantic import BaseModel
 
 class ModDetails(BaseModel):

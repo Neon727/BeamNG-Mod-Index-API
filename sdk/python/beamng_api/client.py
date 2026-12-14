@@ -113,13 +113,13 @@ class BeamNGClient:
         page: int = 1,
         limit: int = 50,
     ) -> List[Mod]:
-    """One-call search + filter + sort.
+        """One-call search + filter + sort.
 
-    - With `query`: /mods/search, then client-side category + min_downloads filter
-      and client-side sort (search endpoint doesn't sort).
-    - Without `query`: /mods with server-side sort, category, exclude_category,
-      then client-side min_downloads.
-    """
+        - With `query`: /mods/search, then client-side category + min_downloads filter
+          and client-side sort (search endpoint doesn't sort).
+        - Without `query`: /mods with server-side sort, category, exclude_category,
+          then client-side min_downloads.
+        """
         canonical_include = Categories.require(category) if category else None
         canonical_exclude = Categories.require(exclude_category) if exclude_category else None
 
@@ -131,11 +131,11 @@ class BeamNGClient:
                 mods = [m for m in mods if (m.category or "").lower() != canonical_exclude]
         else:
             mods = self.get_mods(
-            page=page,
-            limit=limit,
-            category=canonical_include,
-            exclude_category=canonical_exclude,
-            sort=sort,
+                page=page,
+                limit=limit,
+                category=canonical_include,
+                exclude_category=canonical_exclude,
+                sort=sort,
             ).data
 
         if min_downloads is not None:
@@ -166,11 +166,11 @@ class BeamNGClient:
         return self.get_random_mod()
 
     def get_categories(self) -> CategoriesResponse:
-    """Wrap /categories. Returns counts per category."""
+        """Wrap /categories. Returns counts per category."""
         return CategoriesResponse(**self._request("/categories"))
 
     def get_category_counts(self) -> Dict[str, int]:
-    """Convenience: {category: count}."""
+        """Convenience: {category: count}."""
         return {c.category: c.count for c in self.get_categories().categories}
     
     def is_mod_outdated(self, mod_id: int, local_version: str) -> bool:
@@ -204,7 +204,7 @@ class BeamNGClient:
             page += 1
             time.sleep(delay)
 
-       def download_mod(
+    def download_mod(
         self, 
         mod_id: int, 
         save_directory: str = ".", 
@@ -315,9 +315,15 @@ class AsyncBeamNGClient:
                     continue
                 raise BeamNGError(f"API request failed: {e.response.status_code}")
 
-    async def get_mods(self, page: int = 1, limit: int = 10, category: Optional[str] = None, sort: str = "newest") -> ModListResponse:
-        params = {"page": page, "limit": limit, "sort": sort, "category": category}
-        return ModListResponse(**await self._request("/mods", params={k: v for k, v in params.items() if v}))
+    async def get_mods(self, page: int = 1, limit: int = 10, category: Optional[str] = None,
+                       exclude_category: Optional[str] = None, author: Optional[str] = None,
+                       sort: str = "newest") -> ModListResponse:
+        params = {
+            "page": page, "limit": limit, "sort": sort,
+            "category": category, "exclude_category": exclude_category, "author": author,
+        }
+        params = {k: v for k, v in params.items() if v is not None}
+        return ModListResponse(**await self._request("/mods", params=params))
 
     async def get_mod(self, mod_id: int, bypass_cache: bool = False) -> Mod:
         if not bypass_cache and mod_id in self._cache:
