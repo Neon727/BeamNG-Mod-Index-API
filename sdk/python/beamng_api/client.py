@@ -385,7 +385,47 @@ class AsyncBeamNGClient:
         canonical = Categories.require(category)   # raises on typos
         return await self.get_mods(page=page, limit=limit, category=canonical, sort=sort) 
 
-	
+    async def find_mods(
+        self,
+        query: Optional[str] = None,
+        category: Optional[str] = None,
+        exclude_category: Optional[str] = None,
+        min_downloads: Optional[int] = None,
+        sort: str = "downloads",
+        page: int = 1,
+        limit: int = 50,
+    ) -> List[Mod]:
+        canonical_include = Categories.require(category) if category else None
+        canonical_exclude = Categories.require(exclude_category) if exclude_category else None
+
+        if query:
+            mods = await self.search(query)
+            if canonical_include:
+                mods = [m for m in mods if (m.category or "").lower() == canonical_include]
+            if canonical_exclude:
+                mods = [m for m in mods if (m.category or "").lower() != canonical_exclude]
+        else:
+            res = await self.get_mods(
+                page=page,
+                limit=limit,
+                category=canonical_include,
+                exclude_category=canonical_exclude,
+                sort=sort,
+            )
+            mods = res.data
+
+        if min_downloads is not None:
+            mods = [m for m in mods if (m.downloads or 0) >= min_downloads]
+
+        if query:
+            if sort == "downloads":
+                mods.sort(key=lambda m: m.downloads or 0, reverse=True)
+            elif sort == "newest":
+                mods.sort(key=lambda m: m.indexed_at or "", reverse=True)
+            elif sort == "title":
+                mods.sort(key=lambda m: (m.title or "").lower())
+
+        return mods
     
     async def download_mod(
         self, 
