@@ -528,21 +528,25 @@ class BeamNGClient:
         if not mod.details or not mod.details.screenshots:
             raise BeamNGError("No screenshots available for this mod.")
         os.makedirs(save_directory, exist_ok=True)
-        for i, url in enumerate(mod.details.screenshots):
-            try:
-                response = self.client.get(url)
-                response.raise_for_status()
-            except httpx.HTTPStatusError as e:
-                raise BeamNGError(
-                    f"Screenshot download failed with status {e.response.status_code}"
-                ) from e
-            except httpx.RequestError as e:
-                raise BeamNGError(f"Screenshot download failed: {e}") from e
-            filepath = os.path.join(save_directory, f"{mod.id}_{i+1}.jpg")
-            with open(filepath, "wb") as f:
-                f.write(response.content)
+        with httpx.Client(
+            headers=_DOWNLOAD_HEADERS,
+            follow_redirects=True,
+            timeout=_DOWNLOAD_TIMEOUT,
+        ) as dl_client:
+            for i, url in enumerate(mod.details.screenshots):
+                try:
+                    response = dl_client.get(url)
+                    response.raise_for_status()
+                except httpx.HTTPStatusError as e:
+                    raise BeamNGError(
+                        f"Screenshot download failed with status {e.response.status_code}"
+                    ) from e
+                except httpx.RequestError as e:
+                    raise BeamNGError(f"Screenshot download failed: {e}") from e
+                filepath = os.path.join(save_directory, f"{mod.id}_{i+1}.jpg")
+                with open(filepath, "wb") as f:
+                    f.write(response.content)
         print(f"Saved {len(mod.details.screenshots)} screenshots to {save_directory}/")
-
 
 # ==========================================
 # 🔵 ASYNCHRONOUS CLIENT
@@ -953,20 +957,24 @@ class AsyncBeamNGClient:
             raise BeamNGError("No screenshots available for this mod.")
         os.makedirs(save_directory, exist_ok=True)
         loop = asyncio.get_running_loop()
-        for i, url in enumerate(mod.details.screenshots):
-            try:
-                response = await self.client.get(url)
-                response.raise_for_status()
-            except httpx.HTTPStatusError as e:
-                raise BeamNGError(
-                    f"Screenshot download failed with status {e.response.status_code}"
-                ) from e
-            except httpx.RequestError as e:
-                raise BeamNGError(f"Screenshot download failed: {e}") from e
-            filepath = os.path.join(save_directory, f"{mod.id}_{i+1}.jpg")
-            await loop.run_in_executor(None, _write_bytes, filepath, response.content)
+        async with httpx.AsyncClient(
+            headers=_DOWNLOAD_HEADERS,
+            follow_redirects=True,
+            timeout=_DOWNLOAD_TIMEOUT,
+        ) as dl_client:
+            for i, url in enumerate(mod.details.screenshots):
+                try:
+                    response = await dl_client.get(url)
+                    response.raise_for_status()
+                except httpx.HTTPStatusError as e:
+                    raise BeamNGError(
+                        f"Screenshot download failed with status {e.response.status_code}"
+                    ) from e
+                except httpx.RequestError as e:
+                    raise BeamNGError(f"Screenshot download failed: {e}") from e
+                filepath = os.path.join(save_directory, f"{mod.id}_{i+1}.jpg")
+                await loop.run_in_executor(None, _write_bytes, filepath, response.content)
         print(f"Saved {len(mod.details.screenshots)} screenshots to {save_directory}/")
-
 
 def _write_bytes(filepath: str, data: bytes) -> None:
     with open(filepath, "wb") as f:
