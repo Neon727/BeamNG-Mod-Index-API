@@ -118,7 +118,7 @@ class BeamNGClient:
         self, api_key: Optional[str] = None, base_url: Optional[str] = None
     ):
         self.base_url = (base_url or "https://beamng-api.neondoesstuff.com").rstrip("/")
-        self.headers = {"User-Agent": "BeamNG-Python-SDK/1.6.1"}
+        self.headers = {"User-Agent": "BeamNG-Python-SDK/1.6.2"}
         if api_key:
             self.headers["X-API-Key"] = api_key
 
@@ -556,7 +556,7 @@ class AsyncBeamNGClient:
         self, api_key: Optional[str] = None, base_url: Optional[str] = None
     ):
         self.base_url = (base_url or "https://beamng-api.neondoesstuff.com").rstrip("/")
-        self.headers = {"User-Agent": "Async-BeamNG-Python-SDK/1.6.1"}
+        self.headers = {"User-Agent": "Async-BeamNG-Python-SDK/1.6.2"}
         if api_key:
             self.headers["X-API-Key"] = api_key
         self.client = httpx.AsyncClient(
