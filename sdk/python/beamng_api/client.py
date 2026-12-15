@@ -1,34 +1,122 @@
-import httpx
-import time
 import asyncio
-import random
-import os
 import csv
+import os
+import random
 import sys
+import tempfile
 import threading
-from typing import Optional, Generator, AsyncGenerator, List, Dict, Callable
-from tqdm import tqdm
+import time
 from concurrent.futures import ThreadPoolExecutor
+from typing import AsyncGenerator, Callable, Dict, Generator, List, Optional
 
+import httpx
+from tqdm import tqdm
+
+from .exceptions import (
+    BeamNGError,
+    BeamNGNotFoundError,
+    BeamNGRateLimitError,
+    parse_retry_after,
+)
 from .models import (
+    Categories,
+    CategoriesResponse,
     Mod,
     ModListResponse,
     StatsResponse,
-    CategoriesResponse,
-    Categories,
 )
-from .exceptions import (
-    BeamNGError,
-    BeamNGRateLimitError,
-    BeamNGNotFoundError,
-    parse_retry_after,
-)
+
+_DOWNLOAD_HEADERS = {
+    "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36",
+    "Accept": "*/*",
+}
+_DOWNLOAD_TIMEOUT = httpx.Timeout(connect=15.0, read=30.0, write=15.0, pool=15.0)
+
+
+def _sanitize_filename(title: Optional[str], fallback_id: int) -> str:
+    cleaned = "".join(
+        [c for c in (title or "") if c.isalpha() or c.isdigit() or c in " -_"]
+    ).strip()
+    return cleaned or str(fallback_id)
+
+
+def _filter_and_sort_mods(
+    mods: List[Mod],
+    query: Optional[str],
+    canonical_include: Optional[str],
+    canonical_exclude: Optional[str],
+    min_downloads: Optional[int],
+    sort: str,
+) -> List[Mod]:
+    filtered = mods
+    if query:
+        if canonical_include:
+            filtered = [
+                m for m in filtered if (m.category or "").lower() == canonical_include
+            ]
+        if canonical_exclude:
+            filtered = [
+                m for m in filtered if (m.category or "").lower() != canonical_exclude
+            ]
+
+    if min_downloads is not None:
+        filtered = [m for m in filtered if (m.downloads or 0) >= min_downloads]
+
+    if query:
+        if sort == "downloads":
+            filtered.sort(key=lambda m: m.downloads or 0, reverse=True)
+        elif sort == "newest":
+            filtered.sort(key=lambda m: m.indexed_at or "", reverse=True)
+        elif sort == "title":
+            filtered.sort(key=lambda m: (m.title or "").lower())
+
+    return filtered
+
+
+def _is_outdated(mod: Mod, local_version: str) -> bool:
+    return bool(
+        mod.details
+        and mod.details.current_version_name
+        and mod.details.current_version_name != local_version
+    )
+
+
+def _write_mods_csv(mods: List[Mod], filename: str) -> None:
+    headers = [
+        "id",
+        "title",
+        "author",
+        "category",
+        "downloads",
+        "download_url",
+        "current_version_name",
+    ]
+    with open(filename, "w", newline="", encoding="utf-8") as f:
+        writer = csv.DictWriter(f, fieldnames=headers)
+        writer.writeheader()
+        for mod in mods:
+            writer.writerow(
+                {
+                    "id": mod.id,
+                    "title": mod.title,
+                    "author": mod.author,
+                    "category": mod.category,
+                    "downloads": mod.downloads,
+                    "download_url": mod.details.download_url if mod.details else None,
+                    "current_version_name": (
+                        mod.details.current_version_name if mod.details else None
+                    ),
+                }
+            )
+
 
 # ==========================================
 # 🟢 SYNCHRONOUS CLIENT
 # ==========================================
 class BeamNGClient:
-    def __init__(self, api_key: Optional[str] = None, base_url: Optional[str] = None):
+    def __init__(
+        self, api_key: Optional[str] = None, base_url: Optional[str] = None
+    ):
         self.base_url = (base_url or "https://beamng-api.neondoesstuff.com").rstrip("/")
         self.headers = {"User-Agent": "BeamNG-Python-SDK/1.6.1"}
         if api_key:
@@ -41,6 +129,7 @@ class BeamNGClient:
             follow_redirects=True,
         )
         self._cache: Dict[int, Mod] = {}
+        self._cache_lock = threading.Lock()
 
     def __enter__(self):
         return self
@@ -56,17 +145,23 @@ class BeamNGClient:
                 response = self.client.get(endpoint, params=params)
             except httpx.RequestError as e:
                 if attempt < retries - 1:
-                    time.sleep(2 ** attempt)
+                    time.sleep(2**attempt)
                     continue
-                raise BeamNGError(f"API request failed: {e}")
+                raise BeamNGError(f"API request failed: {e}") from e
 
             rl_attempt = 0
             while response.status_code == 429 and rl_attempt < rl_retries:
-                time.sleep(min(parse_retry_after(response.headers.get("Retry-After")), 60.0))
+                time.sleep(
+                    min(parse_retry_after(response.headers.get("Retry-After")), 60.0)
+                )
                 try:
                     response = self.client.get(endpoint, params=params)
                 except httpx.RequestError as e:
-                    raise BeamNGError(f"API request failed: {e}")
+                    if rl_attempt < rl_retries - 1:
+                        rl_attempt += 1
+                        time.sleep(2**rl_attempt)
+                        continue
+                    raise BeamNGError(f"API request failed: {e}") from e
                 rl_attempt += 1
 
             if response.status_code == 404:
@@ -74,16 +169,20 @@ class BeamNGClient:
             if response.status_code == 429:
                 raise BeamNGRateLimitError(
                     "Rate limit exceeded. Please slow down.",
-                    retry_after_seconds=parse_retry_after(response.headers.get("Retry-After")),
+                    retry_after_seconds=parse_retry_after(
+                        response.headers.get("Retry-After")
+                    ),
                 )
             if response.status_code >= 500 and attempt < retries - 1:
-                time.sleep(2 ** attempt)
+                time.sleep(2**attempt)
                 continue
 
             try:
                 response.raise_for_status()
-            except httpx.HTTPStatusError:
-                raise BeamNGError(f"API request failed with status {response.status_code}")
+            except httpx.HTTPStatusError as e:
+                raise BeamNGError(
+                    f"API request failed with status {response.status_code}"
+                ) from e
 
             return response.json()
 
@@ -110,10 +209,17 @@ class BeamNGClient:
         return ModListResponse(**self._request("/mods", params=params))
 
     def get_mod(self, mod_id: int, bypass_cache: bool = False) -> Mod:
-        if not bypass_cache and mod_id in self._cache:
-            return self._cache[mod_id]
+        if not bypass_cache:
+            with self._cache_lock:
+                cached = self._cache.get(mod_id)
+                if cached is not None:
+                    return cached
+
         mod = Mod(**self._request(f"/mods/{mod_id}"))
-        self._cache[mod_id] = mod
+
+        with self._cache_lock:
+            self._cache[mod_id] = mod
+
         return mod
 
     def get_multiple_mods(self, mod_ids: List[int]) -> List[Mod]:
@@ -153,9 +259,8 @@ class BeamNGClient:
             for attempt in range(3):
                 try:
                     mod = self.get_mod(mod_id, bypass_cache=bypass_cache)
-                    if mod.details and mod.details.current_version_name:
-                        if mod.details.current_version_name != local_version:
-                            outdated = mod
+                    if _is_outdated(mod, local_version):
+                        outdated = mod
                     break
                 except BeamNGNotFoundError:
                     break  # Mod was deleted from the repo
@@ -213,14 +318,12 @@ class BeamNGClient:
           then client-side min_downloads.
         """
         canonical_include = Categories.require(category) if category else None
-        canonical_exclude = Categories.require(exclude_category) if exclude_category else None
+        canonical_exclude = (
+            Categories.require(exclude_category) if exclude_category else None
+        )
 
         if query:
             mods = self.search(query)
-            if canonical_include:
-                mods = [m for m in mods if (m.category or "").lower() == canonical_include]
-            if canonical_exclude:
-                mods = [m for m in mods if (m.category or "").lower() != canonical_exclude]
         else:
             res = self.get_mods(
                 page=page,
@@ -231,18 +334,14 @@ class BeamNGClient:
             )
             mods = res.data
 
-        if min_downloads is not None:
-            mods = [m for m in mods if (m.downloads or 0) >= min_downloads]
-
-        if query:
-            if sort == "downloads":
-                mods.sort(key=lambda m: m.downloads or 0, reverse=True)
-            elif sort == "newest":
-                mods.sort(key=lambda m: m.indexed_at or "", reverse=True)
-            elif sort == "title":
-                mods.sort(key=lambda m: (m.title or "").lower())
-
-        return mods
+        return _filter_and_sort_mods(
+            mods=mods,
+            query=query,
+            canonical_include=canonical_include,
+            canonical_exclude=canonical_exclude,
+            min_downloads=min_downloads,
+            sort=sort,
+        )
 
     def get_stats(self) -> StatsResponse:
         return StatsResponse(**self._request("/stats"))
@@ -254,11 +353,13 @@ class BeamNGClient:
         stats = self.get_stats()
         if stats.total_mods <= 0:
             raise BeamNGError("No mods available.")
-        random_page = random.randint(1, stats.total_mods)
-        res = self.get_mods(page=random_page, limit=1)
-        if res.data:
-            return res.data[0]
-        return self.get_random_mod()
+        max_page = max(1, stats.total_mods)
+        for _ in range(5):
+            random_page = random.randint(1, max_page)
+            res = self.get_mods(page=random_page, limit=1)
+            if res.data:
+                return res.data[0]
+        raise BeamNGError("Could not find a random mod after multiple attempts.")
 
     def get_categories(self) -> CategoriesResponse:
         """Wrap /categories. Returns counts per category."""
@@ -270,30 +371,17 @@ class BeamNGClient:
 
     def is_mod_outdated(self, mod_id: int, local_version: str) -> bool:
         mod = self.get_mod(mod_id)
-        if mod.details and mod.details.current_version_name:
-            return mod.details.current_version_name != local_version
-        return False
+        return _is_outdated(mod, local_version)
 
     def export_to_csv(self, mods: List[Mod], filename: str):
         if not mods:
             return
-        headers = ["id", "title", "author", "category", "downloads", "download_url", "current_version_name"]
-        with open(filename, "w", newline="", encoding="utf-8") as f:
-            writer = csv.DictWriter(f, fieldnames=headers)
-            writer.writeheader()
-            for mod in mods:
-                writer.writerow({
-                    "id": mod.id,
-                    "title": mod.title,
-                    "author": mod.author,
-                    "category": mod.category,
-                    "downloads": mod.downloads,
-                    "download_url": mod.details.download_url if mod.details else None,
-                    "current_version_name": mod.details.current_version_name if mod.details else None,
-                })
+        _write_mods_csv(mods, filename)
         print(f"Exported {len(mods)} mods to {filename}")
 
-    def iter_all_mods(self, category: Optional[str] = None, limit: int = 50, delay: float = 1.0) -> Generator[Mod, None, None]:
+    def iter_all_mods(
+        self, category: Optional[str] = None, limit: int = 50, delay: float = 1.0
+    ) -> Generator[Mod, None, None]:
         page = 1
         while True:
             data = self.get_mods(page=page, limit=limit, category=category)
@@ -317,53 +405,92 @@ class BeamNGClient:
             raise BeamNGError("No download URL available.")
 
         os.makedirs(save_directory, exist_ok=True)
-        safe_title = "".join([c for c in mod.title if c.isalpha() or c.isdigit() or c in ' -_']).strip() or str(mod.id)
+        safe_title = _sanitize_filename(mod.title, mod.id)
         filepath = os.path.join(save_directory, f"{safe_title}.zip")
 
         use_tqdm = sys.stderr is not None and progress_callback is None
-        bar = tqdm(desc=safe_title, total=None, unit='iB', unit_scale=True, unit_divisor=1024) if use_tqdm else None
+        bar = (
+            tqdm(
+                desc=safe_title,
+                total=None,
+                unit="iB",
+                unit_scale=True,
+                unit_divisor=1024,
+            )
+            if use_tqdm
+            else None
+        )
 
-        dl_headers = {
-            "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36",
-            "Accept": "*/*",
-        }
-        timeout = httpx.Timeout(connect=15.0, read=30.0, write=15.0, pool=15.0)
+        tmp_path: Optional[str] = None
+        completed = False
 
         try:
-            with httpx.Client(headers=dl_headers, follow_redirects=True, timeout=timeout) as dl_client:
-                with dl_client.stream("GET", mod.details.download_url) as response:
-                    response.raise_for_status()
+            with tempfile.NamedTemporaryFile(
+                mode="wb",
+                dir=save_directory,
+                prefix=f".{safe_title}.",
+                suffix=".part",
+                delete=False,
+            ) as tmp_file:
+                tmp_path = tmp_file.name
 
-                    ctype = (response.headers.get("content-type") or "").lower()
-                    if "text/html" in ctype:
-                        raise BeamNGError("Download URL returned HTML instead of a zip.")
+                with httpx.Client(
+                    headers=_DOWNLOAD_HEADERS,
+                    follow_redirects=True,
+                    timeout=_DOWNLOAD_TIMEOUT,
+                ) as dl_client:
+                    with dl_client.stream("GET", mod.details.download_url) as response:
+                        response.raise_for_status()
 
-                    total_size = int(response.headers.get("content-length") or 0)
-                    if bar:
-                        bar.total = total_size or None
+                        ctype = (response.headers.get("content-type") or "").lower()
+                        if "text/html" in ctype:
+                            raise BeamNGError(
+                                "Download URL returned HTML instead of a zip."
+                            )
 
-                    downloaded = 0
-                    with open(filepath, "wb") as f:
+                        total_size = int(response.headers.get("content-length") or 0)
+                        if bar:
+                            bar.total = total_size or None
+
+                        downloaded = 0
                         for data in response.iter_raw():
                             if not data:
                                 continue
-                            size = f.write(data)
+                            size = tmp_file.write(data)
                             downloaded += size
                             if bar:
                                 bar.update(size)
                             if progress_callback:
-                                percent = (downloaded / total_size * 100) if total_size > 0 else 0
+                                percent = (
+                                    (downloaded / total_size * 100)
+                                    if total_size > 0
+                                    else 0.0
+                                )
                                 progress_callback(downloaded, total_size, percent)
+
+                tmp_file.flush()
+                os.fsync(tmp_file.fileno())
+
+            os.replace(tmp_path, filepath)
+            completed = True
+            return filepath
         except httpx.TimeoutException as e:
             raise BeamNGError(f"Download timed out: {e}") from e
+        except httpx.HTTPStatusError as e:
+            raise BeamNGError(
+                f"Download failed with status {e.response.status_code}"
+            ) from e
         except httpx.RequestError as e:
             raise BeamNGError(f"Download request failed: {e}") from e
         finally:
             if bar:
                 bar.close()
+            if not completed and tmp_path and os.path.exists(tmp_path):
+                try:
+                    os.remove(tmp_path)
+                except OSError:
+                    pass
 
-        return filepath
-        
     def get_mods_by_category(
         self,
         category: str,
@@ -371,7 +498,7 @@ class BeamNGClient:
         limit: int = 50,
         sort: str = "newest",
     ) -> ModListResponse:
-        canonical = Categories.require(category)  # raises on typos
+        canonical = Categories.require(category)
         return self.get_mods(page=page, limit=limit, category=canonical, sort=sort)
 
     def download_multiple_mods(self, mod_ids: List[int], save_directory: str = "."):
@@ -386,7 +513,13 @@ class BeamNGClient:
                 print(f"Failed to download mod {mid}: {e}")
 
         with ThreadPoolExecutor(max_workers=5) as executor:
-            list(tqdm(executor.map(worker, mod_ids), total=len(mod_ids), desc="Total Download Progress"))
+            list(
+                tqdm(
+                    executor.map(worker, mod_ids),
+                    total=len(mod_ids),
+                    desc="Total Download Progress",
+                )
+            )
 
         print("Bulk download complete!")
 
@@ -396,8 +529,15 @@ class BeamNGClient:
             raise BeamNGError("No screenshots available for this mod.")
         os.makedirs(save_directory, exist_ok=True)
         for i, url in enumerate(mod.details.screenshots):
-            response = self.client.get(url)
-            response.raise_for_status()
+            try:
+                response = self.client.get(url)
+                response.raise_for_status()
+            except httpx.HTTPStatusError as e:
+                raise BeamNGError(
+                    f"Screenshot download failed with status {e.response.status_code}"
+                ) from e
+            except httpx.RequestError as e:
+                raise BeamNGError(f"Screenshot download failed: {e}") from e
             filepath = os.path.join(save_directory, f"{mod.id}_{i+1}.jpg")
             with open(filepath, "wb") as f:
                 f.write(response.content)
@@ -408,7 +548,9 @@ class BeamNGClient:
 # 🔵 ASYNCHRONOUS CLIENT
 # ==========================================
 class AsyncBeamNGClient:
-    def __init__(self, api_key: Optional[str] = None, base_url: Optional[str] = None):
+    def __init__(
+        self, api_key: Optional[str] = None, base_url: Optional[str] = None
+    ):
         self.base_url = (base_url or "https://beamng-api.neondoesstuff.com").rstrip("/")
         self.headers = {"User-Agent": "Async-BeamNG-Python-SDK/1.6.1"}
         if api_key:
@@ -435,17 +577,23 @@ class AsyncBeamNGClient:
                 response = await self.client.get(endpoint, params=params)
             except httpx.RequestError as e:
                 if attempt < retries - 1:
-                    await asyncio.sleep(2 ** attempt)
+                    await asyncio.sleep(2**attempt)
                     continue
-                raise BeamNGError(f"API request failed: {e}")
+                raise BeamNGError(f"API request failed: {e}") from e
 
             rl_attempt = 0
             while response.status_code == 429 and rl_attempt < rl_retries:
-                await asyncio.sleep(min(parse_retry_after(response.headers.get("Retry-After")), 60.0))
+                await asyncio.sleep(
+                    min(parse_retry_after(response.headers.get("Retry-After")), 60.0)
+                )
                 try:
                     response = await self.client.get(endpoint, params=params)
                 except httpx.RequestError as e:
-                    raise BeamNGError(f"API request failed: {e}")
+                    if rl_attempt < rl_retries - 1:
+                        rl_attempt += 1
+                        await asyncio.sleep(2**rl_attempt)
+                        continue
+                    raise BeamNGError(f"API request failed: {e}") from e
                 rl_attempt += 1
 
             if response.status_code == 404:
@@ -453,16 +601,18 @@ class AsyncBeamNGClient:
             if response.status_code == 429:
                 raise BeamNGRateLimitError(
                     "Rate limit exceeded.",
-                    retry_after_seconds=parse_retry_after(response.headers.get("Retry-After")),
+                    retry_after_seconds=parse_retry_after(
+                        response.headers.get("Retry-After")
+                    ),
                 )
             if response.status_code >= 500 and attempt < retries - 1:
-                await asyncio.sleep(2 ** attempt)
+                await asyncio.sleep(2**attempt)
                 continue
 
             try:
                 response.raise_for_status()
-            except httpx.HTTPStatusError:
-                raise BeamNGError(f"API request failed: {response.status_code}")
+            except httpx.HTTPStatusError as e:
+                raise BeamNGError(f"API request failed: {response.status_code}") from e
 
             return response.json()
 
@@ -536,16 +686,17 @@ class AsyncBeamNGClient:
                     await pace()
                     try:
                         mod = await self.get_mod(mod_id, bypass_cache=bypass_cache)
-                        if mod.details and mod.details.current_version_name:
-                            if mod.details.current_version_name != local_version:
-                                outdated = mod
+                        if _is_outdated(mod, local_version):
+                            outdated = mod
                         break
                     except BeamNGNotFoundError:
                         break
                     except BeamNGRateLimitError as e:
                         if attempt == 2:
                             break
-                        await asyncio.sleep(min(getattr(e, "retry_after_seconds", 1.0), 60.0))
+                        await asyncio.sleep(
+                            min(getattr(e, "retry_after_seconds", 1.0), 60.0)
+                        )
                     except BeamNGError:
                         break
 
@@ -567,9 +718,13 @@ class AsyncBeamNGClient:
         stats = await self.get_stats()
         if stats.total_mods <= 0:
             raise BeamNGError("No mods available.")
-        random_page = random.randint(1, stats.total_mods)
-        res = await self.get_mods(page=random_page, limit=1)
-        return res.data[0] if res.data else await self.get_random_mod()
+        max_page = max(1, stats.total_mods)
+        for _ in range(5):
+            random_page = random.randint(1, max_page)
+            res = await self.get_mods(page=random_page, limit=1)
+            if res.data:
+                return res.data[0]
+        raise BeamNGError("Could not find a random mod after multiple attempts.")
 
     async def search(self, query: str, include_details: bool = False) -> List[Mod]:
         res = await self._request("/mods/search", params={"q": query})
@@ -597,7 +752,9 @@ class AsyncBeamNGClient:
         sort: str = "newest",
     ) -> ModListResponse:
         canonical = Categories.require(category)
-        return await self.get_mods(page=page, limit=limit, category=canonical, sort=sort)
+        return await self.get_mods(
+            page=page, limit=limit, category=canonical, sort=sort
+        )
 
     async def find_mods(
         self,
@@ -610,14 +767,12 @@ class AsyncBeamNGClient:
         limit: int = 50,
     ) -> List[Mod]:
         canonical_include = Categories.require(category) if category else None
-        canonical_exclude = Categories.require(exclude_category) if exclude_category else None
+        canonical_exclude = (
+            Categories.require(exclude_category) if exclude_category else None
+        )
 
         if query:
             mods = await self.search(query)
-            if canonical_include:
-                mods = [m for m in mods if (m.category or "").lower() == canonical_include]
-            if canonical_exclude:
-                mods = [m for m in mods if (m.category or "").lower() != canonical_exclude]
         else:
             res = await self.get_mods(
                 page=page,
@@ -628,47 +783,24 @@ class AsyncBeamNGClient:
             )
             mods = res.data
 
-        if min_downloads is not None:
-            mods = [m for m in mods if (m.downloads or 0) >= min_downloads]
-
-        if query:
-            if sort == "downloads":
-                mods.sort(key=lambda m: m.downloads or 0, reverse=True)
-            elif sort == "newest":
-                mods.sort(key=lambda m: m.indexed_at or "", reverse=True)
-            elif sort == "title":
-                mods.sort(key=lambda m: (m.title or "").lower())
-
-        return mods
+        return _filter_and_sort_mods(
+            mods=mods,
+            query=query,
+            canonical_include=canonical_include,
+            canonical_exclude=canonical_exclude,
+            min_downloads=min_downloads,
+            sort=sort,
+        )
 
     async def is_mod_outdated(self, mod_id: int, local_version: str) -> bool:
         mod = await self.get_mod(mod_id)
-        if mod.details and mod.details.current_version_name:
-            return mod.details.current_version_name != local_version
-        return False
+        return _is_outdated(mod, local_version)
 
     async def export_to_csv(self, mods: List[Mod], filename: str):
         if not mods:
             return
-
-        def _write():
-            headers = ["id", "title", "author", "category", "downloads", "download_url", "current_version_name"]
-            with open(filename, "w", newline="", encoding="utf-8") as f:
-                writer = csv.DictWriter(f, fieldnames=headers)
-                writer.writeheader()
-                for mod in mods:
-                    writer.writerow({
-                        "id": mod.id,
-                        "title": mod.title,
-                        "author": mod.author,
-                        "category": mod.category,
-                        "downloads": mod.downloads,
-                        "download_url": mod.details.download_url if mod.details else None,
-                        "current_version_name": mod.details.current_version_name if mod.details else None,
-                    })
-
         loop = asyncio.get_running_loop()
-        await loop.run_in_executor(None, _write)
+        await loop.run_in_executor(None, _write_mods_csv, mods, filename)
         print(f"Exported {len(mods)} mods to {filename}")
 
     async def iter_all_mods(
@@ -701,53 +833,97 @@ class AsyncBeamNGClient:
             raise BeamNGError("No download URL available for this mod.")
 
         os.makedirs(save_directory, exist_ok=True)
-        safe_title = "".join([c for c in mod.title if c.isalpha() or c.isdigit() or c in ' -_']).strip() or str(mod.id)
+        safe_title = _sanitize_filename(mod.title, mod.id)
         filepath = os.path.join(save_directory, f"{safe_title}.zip")
 
         use_tqdm = sys.stderr is not None and progress_callback is None
-        bar = tqdm(desc=safe_title, total=None, unit='iB', unit_scale=True, unit_divisor=1024) if use_tqdm else None
+        bar = (
+            tqdm(
+                desc=safe_title,
+                total=None,
+                unit="iB",
+                unit_scale=True,
+                unit_divisor=1024,
+            )
+            if use_tqdm
+            else None
+        )
 
-        dl_headers = {
-            "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36",
-            "Accept": "*/*",
-        }
-        timeout = httpx.Timeout(connect=15.0, read=30.0, write=15.0, pool=15.0)
+        tmp_path: Optional[str] = None
+        completed = False
 
         try:
-            async with httpx.AsyncClient(headers=dl_headers, follow_redirects=True, timeout=timeout) as dl_client:
-                async with dl_client.stream("GET", mod.details.download_url) as response:
-                    response.raise_for_status()
+            with tempfile.NamedTemporaryFile(
+                mode="wb",
+                dir=save_directory,
+                prefix=f".{safe_title}.",
+                suffix=".part",
+                delete=False,
+            ) as tmp_file:
+                tmp_path = tmp_file.name
 
-                    ctype = (response.headers.get("content-type") or "").lower()
-                    if "text/html" in ctype:
-                        raise BeamNGError("Download URL returned HTML instead of a zip.")
+                async with httpx.AsyncClient(
+                    headers=_DOWNLOAD_HEADERS,
+                    follow_redirects=True,
+                    timeout=_DOWNLOAD_TIMEOUT,
+                ) as dl_client:
+                    async with dl_client.stream(
+                        "GET", mod.details.download_url
+                    ) as response:
+                        response.raise_for_status()
 
-                    total_size = int(response.headers.get("content-length") or 0)
-                    if bar:
-                        bar.total = total_size or None
+                        ctype = (response.headers.get("content-type") or "").lower()
+                        if "text/html" in ctype:
+                            raise BeamNGError(
+                                "Download URL returned HTML instead of a zip."
+                            )
 
-                    downloaded = 0
-                    with open(filepath, "wb") as f:
+                        total_size = int(response.headers.get("content-length") or 0)
+                        if bar:
+                            bar.total = total_size or None
+
+                        downloaded = 0
                         async for data in response.aiter_raw():
                             if not data:
                                 continue
-                            size = f.write(data)
+                            size = tmp_file.write(data)
                             downloaded += size
                             if bar:
                                 bar.update(size)
                             if progress_callback:
-                                percent = (downloaded / total_size * 100) if total_size > 0 else 0
+                                percent = (
+                                    (downloaded / total_size * 100)
+                                    if total_size > 0
+                                    else 0.0
+                                )
                                 progress_callback(downloaded, total_size, percent)
+
+                tmp_file.flush()
+                os.fsync(tmp_file.fileno())
+
+            os.replace(tmp_path, filepath)
+            completed = True
+            return filepath
         except httpx.TimeoutException as e:
             raise BeamNGError(f"Download timed out: {e}") from e
+        except httpx.HTTPStatusError as e:
+            raise BeamNGError(
+                f"Download failed with status {e.response.status_code}"
+            ) from e
         except httpx.RequestError as e:
             raise BeamNGError(f"Download request failed: {e}") from e
         finally:
             if bar:
                 bar.close()
+            if not completed and tmp_path and os.path.exists(tmp_path):
+                try:
+                    os.remove(tmp_path)
+                except OSError:
+                    pass
 
-        return filepath
-    async def download_multiple_mods(self, mod_ids: List[int], save_directory: str = ".", max_concurrency: int = 5):
+    async def download_multiple_mods(
+        self, mod_ids: List[int], save_directory: str = ".", max_concurrency: int = 5
+    ):
         """Downloads multiple mods concurrently with a master progress bar."""
         os.makedirs(save_directory, exist_ok=True)
         print(f"Starting bulk download of {len(mod_ids)} mods...")
@@ -769,15 +945,29 @@ class AsyncBeamNGClient:
             bar.close()
         print("Bulk download complete!")
 
-    async def download_screenshots(self, mod_id: int, save_directory: str = "screenshots"):
+    async def download_screenshots(
+        self, mod_id: int, save_directory: str = "screenshots"
+    ):
         mod = await self.get_mod(mod_id)
         if not mod.details or not mod.details.screenshots:
             raise BeamNGError("No screenshots available for this mod.")
         os.makedirs(save_directory, exist_ok=True)
+        loop = asyncio.get_running_loop()
         for i, url in enumerate(mod.details.screenshots):
-            response = await self.client.get(url)
-            response.raise_for_status()
+            try:
+                response = await self.client.get(url)
+                response.raise_for_status()
+            except httpx.HTTPStatusError as e:
+                raise BeamNGError(
+                    f"Screenshot download failed with status {e.response.status_code}"
+                ) from e
+            except httpx.RequestError as e:
+                raise BeamNGError(f"Screenshot download failed: {e}") from e
             filepath = os.path.join(save_directory, f"{mod.id}_{i+1}.jpg")
-            with open(filepath, "wb") as f:
-                f.write(response.content)
+            await loop.run_in_executor(None, _write_bytes, filepath, response.content)
         print(f"Saved {len(mod.details.screenshots)} screenshots to {save_directory}/")
+
+
+def _write_bytes(filepath: str, data: bytes) -> None:
+    with open(filepath, "wb") as f:
+        f.write(data)
