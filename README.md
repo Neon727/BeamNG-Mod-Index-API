@@ -38,6 +38,7 @@ example [here](https://beamng-api.neondoesstuff.com/widget)
 ## 💡 SDK Examples
 
 Check out the `examples/` folder for fully working scripts you can copy-paste!
+For local setup and component checks, see [DEVELOPMENT.md](DEVELOPMENT.md). For contribution expectations, see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## 🚀 Local Development
 
@@ -49,7 +50,7 @@ Check out the `examples/` folder for fully working scripts you can copy-paste!
 
 2. **Install dependencies**:
    ```bash
-   pip install -r requirements.txt
+   python -m pip install -r api/requirements.txt
    ```
 
 3. **Run the API locally**:
@@ -67,9 +68,10 @@ Check out the `examples/` folder for fully working scripts you can copy-paste!
 
 To run the API on Vercel or locally, you need the following environment variables (defined in a `.env` file locally, or in Vercel Project Settings):
 
-*   `GITHUB_TOKEN`: Your GitHub Personal Access Token (for uploading images/mods via POST).
-*   `GITHUB_REPO`: The repo path, e.g., `Neon727/BeamNG-Mod-Index-API`.
-*   `GITHUB_BRANCH`: The branch to use (default: `main`).
+*   `GITHUB_REPO`: Required. The repo path used to download `database/mods.db`, e.g. `Neon727/BeamNG-Mod-Index-API`.
+*   `DATABASE_URL`: Required for API startup and for API-key/rate-limit storage. Use a PostgreSQL connection string.
+*   `ADMIN_SECRET`: Optional admin-dashboard password (default: `supersecretpassword`; set a private value outside local-only testing).
+*   `TURNSTILE_SITE_KEY` and `TURNSTILE_SECRET_KEY`: Optional Cloudflare Turnstile settings for API-key creation.
 
 ## Mermaid diagram
 ```mermaid
