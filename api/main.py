@@ -878,8 +878,6 @@ Allow: /
 Allow: /docs
 Disallow: /mods/
 Disallow: /mods/all
-Disallow: /widget
-Disallow: /carousel
 Disallow: /dev
 """
 
@@ -899,7 +897,7 @@ def read_root(request: Request):
 
     # 2. Check if the client wants HTML
     accept_header = request.headers.get("accept", "")
-    
+
     if "text/html" in accept_header:
         return HTMLResponse(f"""
         <!DOCTYPE html>
@@ -913,12 +911,12 @@ def read_root(request: Request):
                     body {{ font-family: system-ui, -apple-system, sans-serif; background: #0f1115; color: white; padding: 40px 20px; display: flex; flex-direction: column; align-items: center; }}
                     h1 {{ color: #F0C040; font-size: 3rem; margin-bottom: 10px; text-align: center; }}
                     p.subtitle {{ color: #a0a0a0; font-size: 1.2rem; max-width: 600px; margin: 0 auto 20px auto; text-align: center; }}
-                    
+
                     /* Badges */
                     .badges {{ display: flex; justify-content: center; gap: 10px; margin-bottom: 30px; }}
                     .badge {{ background: #1a202a; border: 1px solid #333; padding: 6px 12px; border-radius: 20px; font-size: 0.85rem; font-weight: bold; color: #4caf50; }}
                     .badge.blue {{ color: #3b82f6; }}
-                    
+
                     a {{ color: #4caf50; font-weight: bold; text-decoration: none; font-size: 1.1rem; }}
                     a:hover {{ text-decoration: underline; }}
                     .box {{ background: #1a202a; padding: 20px; border-radius: 8px; display: inline-block; margin-bottom: 30px; border: 1px solid #333; }}
@@ -931,7 +929,7 @@ def read_root(request: Request):
                     .search-input:focus {{ border-color: #F0C040; }}
                     .search-btn {{ background: #F0C040; color: #000; font-weight: bold; border: none; padding: 0 20px; border-radius: 6px; cursor: pointer; transition: 0.2s; }}
                     .search-btn:hover {{ background: #e3b53b; }}
-                    
+
                     .search-body {{ display: flex; height: 400px; }}
                     .results-list {{ width: 40%; border-right: 1px solid #333; overflow-y: auto; background: #1a202a; }}
                     .result-item {{ padding: 15px; border-bottom: 1px solid #2a2a2a; cursor: pointer; transition: 0.2s; display: flex; align-items: center; gap: 15px; }}
@@ -939,7 +937,7 @@ def read_root(request: Request):
                     .result-img {{ width: 40px; height: 40px; border-radius: 6px; object-fit: cover; background: #333; }}
                     .result-title {{ font-weight: bold; font-size: 0.95rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }}
                     .result-author {{ font-size: 0.8rem; color: #a0a0a0; }}
-                    
+
                     .details-pane {{ width: 60%; padding: 25px; overflow-y: auto; background: #181d26; }}
                     .details-placeholder {{ color: #666; text-align: center; margin-top: 100px; font-style: italic; }}
                     .detail-title {{ font-size: 1.5rem; color: #F0C040; margin: 0 0 5px 0; }}
@@ -948,7 +946,11 @@ def read_root(request: Request):
                     .stat-pill {{ background: #252e3b; padding: 4px 10px; border-radius: 20px; font-weight: bold; color: #4caf50; }}
                     .detail-link {{ display: inline-block; background: #4caf50; color: #000; padding: 10px 15px; border-radius: 6px; text-decoration: none; font-weight: bold; margin-top: 10px; }}
                     .detail-link:hover {{ background: #5cd661; }}
-                    
+
+                    /* Disclaimer footer */
+                    .disclaimer {{ margin-top: 40px; max-width: 680px; text-align: center; font-size: 0.8rem; line-height: 1.6; color: #777; }}
+                    .disclaimer a {{ font-size: inherit; color: #999; text-decoration: underline; font-weight: normal; }}
+
                     /* Scrollbar */
                     ::-webkit-scrollbar {{ width: 8px; }}
                     ::-webkit-scrollbar-track {{ background: #0f1115; }}
@@ -959,14 +961,14 @@ def read_root(request: Request):
             <body>
                 <h1>BeamNG Mod Index API</h1>
                 <p class="subtitle">The unofficial, community-built API indexing {total_mods:,}+ mods from the official BeamNG repository.</p>
-                
+
                 <div class="badges">
                     <span class="badge">📦 {total_mods:,} Mods Indexed</span>
                     <span class="badge blue">🌐 CORS Enabled</span>
                 </div>
 
                 <a href="/docs">View Interactive Documentation &rarr;</a>
-                
+
                 <br>
                 <div class="box">
                     <pre>pip install beamng-mod-api-wrapper</pre>
@@ -987,6 +989,11 @@ def read_root(request: Request):
                         </div>
                     </div>
                 </div>
+
+                <p class="disclaimer">
+                    Unofficial community project. Not affiliated with or endorsed by BeamNG GmbH.<br>
+                    All mod links point directly to <a href="https://www.beamng.com" target="_blank" rel="noopener">BeamNG.com</a> — no mod files are hosted or proxied here.
+                </p>
 
                 <script>
                     const searchInput = document.getElementById('searchInput');
@@ -1039,7 +1046,7 @@ def read_root(request: Request):
                         try {{
                             const res = await fetch(`/mods/${{id}}`);
                             const mod = await res.json();
-                            
+
                             const version = mod.details && mod.details.current_version_name ? mod.details.current_version_name : 'Unknown';
                             const rating = mod.details && mod.details.rating_average ? `⭐ ${{mod.details.rating_average}}` : '⭐ Unrated';
                             const downloadUrl = mod.details && mod.details.download_url ? mod.details.download_url : mod.mod_url;
@@ -1063,13 +1070,14 @@ def read_root(request: Request):
             </body>
         </html>
         """)
-    
+
     # 3. If it's an API client, return the JSON dictionary
     return pretty_json_response({
         "message": "Welcome to the BeamNG Mod Index API!",
         "status": "online",
         "total_mods_indexed": total_mods,
         "cors": "enabled",
+        "disclaimer": "Unofficial community project. Not affiliated with or endorsed by BeamNG GmbH. All links point directly to BeamNG.com.",
         "documentation": "Visit /docs for interactive Swagger UI",
         "repo": "https://github.com/Neon727/BeamNG-Mod-Index-API",
         "wiki": "https://github.com/Neon727/BeamNG-Mod-Index-API/wiki",
