@@ -4,13 +4,13 @@ Ready-to-run scripts showing how to use `beamng-mod-api-wrapper` against the Bea
 
 ## Prerequisites
 
-Install the package from the project root:
+Install the SDK in editable mode from its package directory:
 
 ```bash
-pip install -e .
+python -m pip install -e sdk/python
 ```
 
-Or download it directly from pypi:
+Or download it directly from PyPI:
 
 ```bash
 pip install beamng-mod-api-wrapper
@@ -35,7 +35,7 @@ export BEAMNG_API_KEY="your_api_key_here"
 ## Running an Example
 
 ```bash
-python basic_search.py
+python examples/basic_search.py
 ```
 
 ## Notes & Tips
