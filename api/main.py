@@ -461,10 +461,16 @@ async def enforce_read_limit(request: Request):
 
     if not allowed:
         raise HTTPException(
-            status_code=429,
-            detail="Rate limit exceeded",
-            headers=rate_limit_headers(limit, reset_at),
-        )
+    status_code=429,
+    detail={
+        "error": "Rate limit exceeded",
+        "hint": (
+            "Please dont try scraping my entire API. The full SQLite DB with all details is open source: "
+            "https://raw.githubusercontent.com/Neon727/BeamNG-Mod-Index-API/database/mods.db"
+        ),
+    },
+    headers=rate_limit_headers(limit, reset_at),
+)
 
     request.state.api_key_hash = key_hash
     request.state.limit = limit
