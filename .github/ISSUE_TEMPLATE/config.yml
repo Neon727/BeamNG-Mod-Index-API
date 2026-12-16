@@ -6,3 +6,6 @@ contact_links:
   - name: Security / Abuse Report
     url: https://github.com/Neon727/BeamNG-Mod-Index-API/security/advisories/new
     about: Report security issues privately
+  - name: 💬 Questions / General Discussion
+    url: https://github.com/Neon727/BeamNG-Mod-Index-API/discussions
+    about: Ask questions or share projects using the API
