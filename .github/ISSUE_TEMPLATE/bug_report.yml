@@ -1,0 +1,61 @@
+name: 🐛 Bug Report
+description: Report a broken endpoint, SDK issue, or incorrect data
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug! Please fill this out so I can reproduce it.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: Describe the bug and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Call GET /mods/...
+        2. See error
+    validations:
+      required: true
+  - type: input
+    id: endpoint
+    attributes:
+      label: Endpoint / SDK method
+      placeholder: "GET /mods/123 or BeamNGClient.find_mods()"
+  - type: dropdown
+    id: client
+    attributes:
+      label: What are you using?
+      options:
+        - Raw REST API
+        - Python SDK (sync)
+        - Python SDK (async)
+        - Go SDK
+        - Node.js SDK
+        - CLI
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: SDK version (if applicable)
+      placeholder: "1.6.2"
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs / error output
+      render: shell
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checklist
+      options:
+        - label: I checked existing issues first
+          required: true
