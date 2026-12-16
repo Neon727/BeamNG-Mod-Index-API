@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: BeamNG Mod Index API Docs
+    url: https://beamng-api.neondoesstuff.com/docs
+    about: Check the API documentation first
+  - name: Security / Abuse Report
+    url: https://github.com/Neon727/BeamNG-Mod-Index-API/security/advisories/new
+    about: Report security issues privately
