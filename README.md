@@ -6,6 +6,8 @@ A fully automated, serverless API that indexes mods from the BeamNG.drive commun
 
 This project uses a Python web scraper to automatically pull mod data every 6 hours, commits the updated SQLite database to GitHub, and serves the data globally via a FastAPI backend hosted on Vercel.
 
+**[TOS](TOS.md)
+
 ## 🏗️ Architecture
 
 This project uses a unique, zero-cost serverless architecture:
