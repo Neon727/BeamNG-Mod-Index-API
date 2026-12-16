@@ -1,0 +1,40 @@
+name: 🗂️ Mod Data Issue
+description: Report wrong metadata, broken link, outdated version, or missing mod
+title: "[Data]: "
+labels: ["data"]
+body:
+  - type: input
+    id: mod
+    attributes:
+      label: Mod ID or URL
+      placeholder: "31200 or https://www.beamng.com/resources/..."
+    validations:
+      required: true
+  - type: dropdown
+    id: issue-type
+    attributes:
+      label: What's wrong?
+      options:
+        - Outdated version / metadata
+        - Broken download URL
+        - Wrong category / tags / author
+        - Missing mod from index
+        - Duplicate entry
+        - Broken screenshot / media URL
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: details
+    attributes:
+      label: Details
+      description: What does the API currently return vs. what it should be?
+    validations:
+      required: true
+  - type: checkboxes
+    id: confirm
+    attributes:
+      label: Confirm
+      options:
+        - label: I checked the live BeamNG page and this is not just a temporary site error
+          required: true
