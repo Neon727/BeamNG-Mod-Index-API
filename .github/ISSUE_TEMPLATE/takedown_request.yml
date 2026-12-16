@@ -1,0 +1,30 @@
+name: 🛑 Mod / Data Removal Request
+description: Request removal of a specific mod entry or adjustment to the scraper
+title: "[Removal]: "
+labels: ["removal"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        If you're a BeamNG developer or mod author and want an entry removed or the scraper adjusted, let me know.
+  - type: input
+    id: mod
+    attributes:
+      label: Mod ID or URL
+      placeholder: "31200 or https://www.beamng.com/resources/..."
+    validations:
+      required: true
+  - type: dropdown
+    id: action
+    attributes:
+      label: Requested action
+      options:
+        - Remove entry from index
+        - Slow down / adjust scraper
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: details
+    attributes:
+      label: Details
