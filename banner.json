@@ -1,0 +1,7 @@
+{
+  "_comment": "Edit this file to show/hide the banner. level must be: info | warning | success | danger",
+  "active": true,
+  "level": "warning",
+  "dismissible": true,
+  "message": "The new beamNG repo UI will break the scraper for a bit so expect no new mods for about 2-3 days or less in early january."
+}
