@@ -888,6 +888,24 @@ Disallow: /dev
 """
 
 
+_BANNER_URL = "https://raw.githubusercontent.com/Neon727/BeamNG-Mod-Index-API/main/banner.json"
+_banner_cache = {"ts": 0.0, "data": None}
+
+
+def _get_banner():
+    now = time.time()
+    if now - _banner_cache["ts"] < 300:  # 5 min cache
+        return _banner_cache["data"]
+    try:
+        r = httpx.get(_BANNER_URL, timeout=2.0)
+        data = r.json() if r.ok else None
+    except Exception:
+        data = _banner_cache["data"]
+    _banner_cache["ts"] = now
+    _banner_cache["data"] = data
+    return data
+
+
 @app.get("/", summary="API Root & Health Check")
 def read_root(request: Request):
     # 1. Fetch the total mod count safely
@@ -900,6 +918,8 @@ def read_root(request: Request):
         conn.close()
     except Exception:
         pass
+
+    banner = _get_banner()
 
     # 2. Check if the client wants HTML
     accept_header = request.headers.get("accept", "")
@@ -953,6 +973,24 @@ def read_root(request: Request):
                     .detail-link {{ display: inline-block; background: #4caf50; color: #000; padding: 10px 15px; border-radius: 6px; text-decoration: none; font-weight: bold; margin-top: 10px; }}
                     .detail-link:hover {{ background: #5cd661; }}
 
+                    /* Homepage banner */
+                    .banner {{
+                        width: 100%; max-width: 900px; margin: 0 auto 20px auto;
+                        padding: 12px 18px; border-radius: 8px;
+                        display: flex; align-items: center; justify-content: space-between;
+                        gap: 12px; font-size: 0.95rem; font-weight: 600;
+                        box-sizing: border-box;
+                    }}
+                    .banner-info    {{ background: #1e3a5f; color: #93c5fd; border: 1px solid #3b82f6; }}
+                    .banner-warning {{ background: #4a3a12; color: #fcd34d; border: 1px solid #f59e0b; }}
+                    .banner-success {{ background: #163d2b; color: #86efac; border: 1px solid #22c55e; }}
+                    .banner-danger  {{ background: #4c1d1d; color: #fca5a5; border: 1px solid #ef4444; }}
+                    .banner-close {{
+                        background: transparent; border: none; color: inherit;
+                        font-size: 1.3rem; line-height: 1; cursor: pointer; opacity: 0.7;
+                    }}
+                    .banner-close:hover {{ opacity: 1; }}
+
                     /* Disclaimer footer */
                     .disclaimer {{ margin-top: 40px; max-width: 680px; text-align: center; font-size: 0.8rem; line-height: 1.6; color: #777; }}
                     .disclaimer a {{ font-size: inherit; color: #999; text-decoration: underline; font-weight: normal; }}
@@ -998,10 +1036,46 @@ def read_root(request: Request):
 
                 <p class="disclaimer">
                     Unofficial community project. Not affiliated with or endorsed by BeamNG GmbH.<br>
-                    All mod links point directly to <a href="https://www.beamng.com" target="_blank" rel="noopener">BeamNG.com</a> — no mod files are hosted or proxied here.
+                    All links (downloads, mod pages, images, screenshots) point directly to BeamNG.com — no files or media are hosted or proxied here.
                 </p>
 
                 <script>
+                    // --- Homepage banner ---
+                    (function () {{
+                        const URL = 'https://raw.githubusercontent.com/Neon727/BeamNG-Mod-Index-API/main/banner.json';
+                        fetch(URL, {{ cache: 'no-cache' }})
+                            .then(r => r.ok ? r.json() : null)
+                            .then(b => {{
+                                if (!b || !b.active || !b.message) return;
+
+                                const KEY = 'banner_dismissed';
+                                if (b.dismissible && sessionStorage.getItem(KEY) === b.message) return;
+
+                                const el = document.createElement('div');
+                                el.className = 'banner banner-' + (b.level || 'info');
+
+                                const span = document.createElement('span');
+                                span.textContent = b.message;
+                                el.appendChild(span);
+
+                                if (b.dismissible) {{
+                                    const btn = document.createElement('button');
+                                    btn.className = 'banner-close';
+                                    btn.setAttribute('aria-label', 'Dismiss');
+                                    btn.textContent = '×';
+                                    btn.onclick = () => {{
+                                        el.remove();
+                                        sessionStorage.setItem(KEY, b.message);
+                                    }};
+                                    el.appendChild(btn);
+                                }}
+
+                                document.body.prepend(el);
+                            }})
+                            .catch(() => {{}});
+                    }})();
+
+                    // --- Search interface ---
                     const searchInput = document.getElementById('searchInput');
                     const searchBtn = document.getElementById('searchBtn');
                     const resultsList = document.getElementById('resultsList');
@@ -1078,12 +1152,13 @@ def read_root(request: Request):
         """)
 
     # 3. If it's an API client, return the JSON dictionary
-    return pretty_json_response({
+    response = pretty_json_response({
         "message": "Welcome to the BeamNG Mod Index API!",
         "status": "online",
         "total_mods_indexed": total_mods,
         "cors": "enabled",
-        "disclaimer": "Unofficial community project. Not affiliated with or endorsed by BeamNG GmbH. All links point directly to BeamNG.com.",
+        "announcement": banner if banner and banner.get("active") else None,
+        "disclaimer": "Unofficial community project. Not affiliated with or endorsed by BeamNG GmbH. All links (downloads, mod pages, images, screenshots) point directly to BeamNG.com — no files or media are hosted or proxied here.",
         "documentation": "Visit /docs for interactive Swagger UI",
         "repo": "https://github.com/Neon727/BeamNG-Mod-Index-API",
         "wiki": "https://github.com/Neon727/BeamNG-Mod-Index-API/wiki",
@@ -1100,6 +1175,8 @@ def read_root(request: Request):
         "anonymous_rate_limit": "15 requests per minute per IP",
         "authenticated_read_limit": "120 requests per minute per key",
     })
+    response.headers["Cache-Control"] = "no-store"
+    return response
     
 @app.get("/categories", summary="Get all categories and their mod counts")
 async def get_categories(request: Request):
