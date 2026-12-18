@@ -1,0 +1,8 @@
+mods.db
+*.db
+*.db-shm
+*.db-wal
+examples/
+sdk/
+database/
+*.md
