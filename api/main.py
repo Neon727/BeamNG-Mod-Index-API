@@ -23,12 +23,13 @@ app = FastAPI(
     title="BeamNG Mod Index API",
     description="""
 Welcome to the **BeamNG Mod Index API** — a free, community-run REST API
-for the official BeamNG mod repository. 29,000+ mods, synced every 6 hours.
+for the official BeamNG mod repository. 32,000+ mods, synced every 6 hours.
 
 ## Getting started
 
 1. Grab a free API key at `/keys` (only needed for `/mods/all`)
 2. Try any endpoint below anonymously (15 req/min) or curl it with the X-API-Key header for 120 req/min.
+3. Using Python? Grab the official SDK (beamng-mod-api-wrapper) on GitHub or PyPI.
 
 ## [Wiki here](https://github.com/Neon727/BeamNG-Mod-Index-API/wiki)
 
