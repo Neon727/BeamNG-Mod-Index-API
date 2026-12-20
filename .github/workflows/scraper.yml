@@ -109,5 +109,5 @@ jobs:
           git add mods.db
           
           # 6. Amend the commit (overwrite the old one) and force push
-          git commit --amend -m "Update database [vercel skip] || git commit -m "Initial database commit"
+          git commit --amend -m "Update database [vercel skip]" || git commit -m "Initial database commit"
           git push origin database --force
