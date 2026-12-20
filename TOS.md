@@ -47,5 +47,5 @@ If you are a BeamNG developer or mod author and would like a specific item remov
 These terms may be updated at any time. Continued use of the API after changes means you accept the updated terms.
 
 ## 10. Contact
-- GitHub: [Neon727/BeamNG-Mod-Index-API](https://github.com/Neon727/BeamNG-Mod-Index-API)
+- GitHub: [Neon727](https://github.com/Neon727/)
 - Developer: [neondoesstuff.com](https://neondoesstuff.com)
