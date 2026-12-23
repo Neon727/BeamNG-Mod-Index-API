@@ -314,10 +314,10 @@ def extract_unique_id(soup, page_url):
 def extract_featured(soup):
     marker = soup.select_one(".your-real-selector")
     if marker is not None:
-        return True
+        return 1
     if soup.select_one(".resourceInfo") is not None:
-        return False  # page parsed, no marker
-    return None  # page didn't parse as expected
+        return 0  # page parsed, no marker
+    return null  # page didn't parse as expected
 
 
 def extract_first_release_and_last_update(soup):
