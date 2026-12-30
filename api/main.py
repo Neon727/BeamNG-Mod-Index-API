@@ -1268,7 +1268,7 @@ async def get_mods(
         params = []
 
         if featured is not None:
-            conditions.append("featured = ?")
+            conditions.append("COALESCE(json_extract(details, '$.featured'), 0) = ?")
             params.append(1 if featured else 0)
 
         if category:
@@ -1308,7 +1308,6 @@ async def get_mods(
         {"page": page, "limit": limit, "total": total_count, "data": mods},
         headers=rate_limit_headers(request.state.limit, request.state.reset_at),
     )
-
 
 @app.get("/mods/search", summary="Search mods by title")
 async def search_mods(request: Request, q: str = Query(..., min_length=1)):
