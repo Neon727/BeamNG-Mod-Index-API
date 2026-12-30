@@ -1268,7 +1268,9 @@ async def get_mods(
         params = []
 
         if featured is not None:
-            conditions.append("COALESCE(json_extract(mod_details, '$.featured'), 0) = ?")
+            conditions.append(
+                "COALESCE((SELECT md.featured FROM mod_details md WHERE md.id = mods.id LIMIT 1), 0) = ?"
+            )
             params.append(1 if featured else 0)
 
         if category:
