@@ -312,7 +312,7 @@ def extract_unique_id(soup, page_url):
 
 
 def extract_featured(soup):
-    marker = soup.select_one(".your-real-selector")
+    marker = soup.select_one("strong.featuredNotice")
     if marker is not None:
         return 1
     if soup.select_one(".resourceInfo") is not None:
