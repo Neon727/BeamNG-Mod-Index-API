@@ -1245,6 +1245,7 @@ async def get_mods(
     category: Optional[str] = Query(None, description="Comma-separated list of categories to INCLUDE (e.g., vehicles,maps)"),
     exclude_category: Optional[str] = Query(None, description="Comma-separated list of categories to EXCLUDE (e.g., automation)"),
     author: Optional[str] = Query(None, description="Filter by author name (partial match)"),
+    featured: Optional[bool] = Query(None, description="If true, only featured mods; if false, only non-featured"),
     sort: str = Query("newest", description="Sort by: newest, oldest, downloads, title, author"),
 ):
     await enforce_read_limit(request)
@@ -1265,6 +1266,10 @@ async def get_mods(
 
         conditions = []
         params = []
+
+        if featured is not None:
+            conditions.append("featured = ?")
+            params.append(1 if featured else 0)
 
         if category:
             include_list = [c.strip() for c in category.split(",") if c.strip()]
